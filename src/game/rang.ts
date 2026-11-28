@@ -42,6 +42,8 @@ export interface LastTrick {
   plays: Play[];
   winner: Seat;
   banked: Team | null;
+  /** Seat whose temporary pile passed to the winner on this trick, if any. */
+  passedFrom: Seat | null;
 }
 
 export interface GameState {
@@ -167,19 +169,27 @@ export interface PileState {
 }
 
 /**
- * Records a trick win. A trick goes to the winner's temporary pile; every
- * second consecutive win by the same player moves that pair of tricks to the
- * team's permanent pile. A win by anyone else (teammate included) ends the
- * streak and starts a new one.
+ * Records a trick win.
+ * - A trick goes to the winner's temporary pile.
+ * - When a different player (teammate included) wins, the previous streak
+ *   player's whole temporary pile passes to the new winner's temporary pile.
+ * - Every second consecutive win by the same player moves their whole
+ *   temporary pile (including anything passed to them) plus this trick to
+ *   their team's permanent pile.
  */
 export function recordTrickWin<P extends PileState>(piles: P, winner: Seat, trickCards: Card[]): P {
   const tempPiles = piles.tempPiles.map((p) => p.slice());
   const permanentPiles = piles.permanentPiles.map((p) => p.slice());
-  const count = piles.streak && piles.streak.seat === winner ? piles.streak.count + 1 : 1;
+  const prev = piles.streak?.seat;
+  const count = prev === winner ? (piles.streak as StreakState).count + 1 : 1;
 
+  if (prev !== undefined && prev !== winner) {
+    tempPiles[winner].push(...tempPiles[prev]);
+    tempPiles[prev] = [];
+  }
   if (count % 2 === 0) {
-    const previous = tempPiles[winner].pop() ?? [];
-    permanentPiles[teamOf(winner)].push(...previous, ...trickCards);
+    permanentPiles[teamOf(winner)].push(...tempPiles[winner].flat(), ...trickCards);
+    tempPiles[winner] = [];
   } else {
     tempPiles[winner].push(trickCards.slice());
   }
@@ -259,9 +269,11 @@ export function playCard(state: GameState, seat: Seat, cardId: string): Result<G
   }
 
   const winner = trickWinner(next.trick, rang);
+  const prevSeat = next.streak?.seat;
+  const passedFrom = prevSeat !== undefined && prevSeat !== winner && next.tempPiles[prevSeat].length ? prevSeat : null;
   next = recordTrickWin(next, winner, next.trick.map((p) => p.card));
   const banked = next.streak && next.streak.count % 2 === 0 ? teamOf(winner) : null;
-  next.lastTrick = { plays: next.trick, winner, banked };
+  next.lastTrick = { plays: next.trick, winner, banked, passedFrom };
   next.trick = [];
   next.tricksPlayed += 1;
   next.turn = winner;

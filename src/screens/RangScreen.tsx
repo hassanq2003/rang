@@ -537,6 +537,19 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
                     />
                   );
                 })}
+                {last.passedFrom != null && last.passedFrom !== last.winner &&
+                  /* The previous streak player's temporary pile slides to the new winner. */
+                  [0, 1, 2].map((i) => (
+                    <MovingCard
+                      key={`${game.tricksPlayed}-pass-${i}`}
+                      card={null}
+                      from={topLeft(tempPilePt[sideOf(last.passedFrom as Seat)])}
+                      to={topLeft(tempPilePt[sideOf(last.passedFrom as Seat)])}
+                      hold={HOLD_MS - 300 + i * 70}
+                      dest={topLeft(tempPilePt[sideOf(last.winner)])}
+                      tilt={i * 6 - 6}
+                    />
+                  ))}
                 {last.banked !== null && (
                   <>
                     {/* The earlier round of the pair leaves the winner's temporary pile. */}

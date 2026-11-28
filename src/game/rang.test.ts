@@ -114,23 +114,41 @@ describe('win-pile pairing', () => {
     assert.equal(p.permanentPiles[1].length, 0);
     assert.deepEqual(p.streak, { seat: B, count: 1 });
   });
-  test('teammate win breaks the streak', () => {
+  test('a teammate win breaks the streak and takes the temporary pile', () => {
     let p = emptyPiles();
     p = recordTrickWin(p, 0, trick(1));
     p = recordTrickWin(p, 2, trick(2));
     assert.equal(p.permanentPiles[0].length, 0);
-    assert.equal(tempCount(p, 0), 4);
-    assert.equal(tempCount(p, 2), 4);
+    assert.equal(tempCount(p, 0), 0);
+    assert.equal(tempCount(p, 2), 8);
   });
-  test('unpaired trick from an old streak stays temporary', () => {
+  test('A wins, B wins: A\'s temporary pile passes to B', () => {
     let p = emptyPiles();
     p = recordTrickWin(p, 0, trick(1));
     p = recordTrickWin(p, 1, trick(2));
-    p = recordTrickWin(p, 0, trick(3));
+    assert.equal(tempCount(p, 0), 0);
+    assert.equal(tempCount(p, 1), 8);
+    assert.deepEqual(p.streak, { seat: 1, count: 1 });
+  });
+  test('passed cards are banked when the new winner wins twice in a row', () => {
+    let p = emptyPiles();
+    p = recordTrickWin(p, 0, trick(1));
+    p = recordTrickWin(p, 1, trick(2));
+    p = recordTrickWin(p, 1, trick(3));
+    assert.deepEqual(p.permanentPiles[1].map((k) => k.id.split('#')[1]), ['1', '1', '1', '1', '2', '2', '2', '2', '3', '3', '3', '3']);
+    assert.equal(p.permanentPiles[0].length, 0);
+    assert.equal(tempCount(p, 1), 0);
+  });
+  test('passing continues around the table until someone wins twice', () => {
+    let p = emptyPiles();
+    p = recordTrickWin(p, 0, trick(1));
+    p = recordTrickWin(p, 1, trick(2));
+    p = recordTrickWin(p, 2, trick(3));
     p = recordTrickWin(p, 0, trick(4));
-    assert.equal(p.permanentPiles[0].length, 8);
-    assert.deepEqual(p.permanentPiles[0].map((k) => k.id.split('#')[1]), ['3', '3', '3', '3', '4', '4', '4', '4']);
-    assert.equal(tempCount(p, 0), 4, 'trick 1 is still in the temporary pile');
+    assert.equal(tempCount(p, 0), 16);
+    p = recordTrickWin(p, 0, trick(5));
+    assert.equal(p.permanentPiles[0].length, 20);
+    assert.equal(p.tempPiles.flat(2).length, 0);
   });
 });
 
