@@ -131,8 +131,7 @@ export function trickWinner(plays: readonly Play[], rang: Suit): Seat {
 /**
  * Checks a single play against the follow rules:
  * 1. Follow the led suit if possible (when Rang is led, that means playing Rang).
- * 2. With none of the led suit, a Rang card must be played if held.
- * 3. With neither, anything.
+ * 2. With none of the led suit, any card may be played, Rang or not.
  * So Rang can only be thrown when Rang was led or you have none of the led suit.
  * The leader may lead any card, including Rang.
  */
@@ -151,12 +150,6 @@ export function validatePlay(
         ? `You can't throw Rang while you still have ${ledSuit}. Play a ${ledSuit} card.`
         : `You must follow suit: ${ledSuit} was led and you have ${ledSuit}.`,
     );
-  }
-  if (!hasLed) {
-    const hasRang = hand.some((c) => c.suit === rang);
-    if (hasRang && card.suit !== rang) {
-      return fail(`You have no ${ledSuit}, so you must play a Rang card (${rang}).`);
-    }
   }
   return ok(true);
 }

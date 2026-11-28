@@ -79,11 +79,9 @@ describe('follow-suit rule', () => {
 });
 
 describe('Rang rule', () => {
-  test('void in led suit with Rang in hand must play Rang', () => {
+  test('void in led suit may play Rang or any other card', () => {
     const hand = [c(9, 'clubs'), c(3, 'spades')];
-    const r = validatePlay(hand, c(9, 'clubs'), 'hearts', 'spades');
-    assert.equal(r.ok, false);
-    assert.match((r as { error: string }).error, /Rang/);
+    assert.equal(validatePlay(hand, c(9, 'clubs'), 'hearts', 'spades').ok, true);
     assert.equal(validatePlay(hand, c(3, 'spades'), 'hearts', 'spades').ok, true);
   });
   test('void in led suit and Rang may play anything', () => {

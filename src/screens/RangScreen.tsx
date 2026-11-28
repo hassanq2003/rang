@@ -488,7 +488,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
   } else if (finished) {
     status = 'Game over';
   } else if (myTurn) {
-    status = game.trick.length ? 'Your turn — follow suit; Rang only if you have none.' : 'Your turn — lead any card.';
+    status = game.trick.length ? 'Your turn — follow suit; if you have none, play anything.' : 'Your turn — lead any card.';
   } else {
     status = `Waiting for ${nameOf(game.turn)}…`;
   }
