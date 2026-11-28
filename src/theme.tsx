@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Animated, Easing, ImageBackground, Platform, Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
+import { Animated, Easing, Image, Platform, Pressable, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 
 /** Palette taken from the Rang poster: black, smoky crimson, cream cards and gold. */
@@ -19,18 +19,23 @@ export const C = {
 };
 
 export const POSTER = require('../assets/rang-poster.webp');
+const POSTER_RATIO = 1041 / 1511;
 const useNativeDriver = Platform.OS !== 'web';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 /** Poster backdrop with a dark veil and slowly drifting suit symbols. */
 export function ThemedBackground({ children, dim = 0.55, blur = 0, style }: { children: React.ReactNode; dim?: number; blur?: number; style?: ViewStyle }) {
+  const { width } = useWindowDimensions();
+  const posterW = Math.min(width, 720);
   return (
-    <ImageBackground source={POSTER} resizeMode="cover" blurRadius={blur} style={[styles.fill, style]}>
+    <View style={[styles.fill, { backgroundColor: C.bg }, style]}>
+      {/* Full poster pinned to the top at its own aspect ratio, so the logo is never cropped. */}
+      <Image source={POSTER} resizeMode="cover" blurRadius={blur} style={[styles.poster, { width: posterW, height: posterW / POSTER_RATIO }]} />
       <View style={[StyleSheet.absoluteFill, { backgroundColor: `rgba(8,2,2,${dim})` }]} />
       <Embers />
       {children}
-    </ImageBackground>
+    </View>
   );
 }
 
@@ -84,6 +89,7 @@ function Drift({ ch, left, size, dur, red, delay }: { ch: string; left: string; 
 export function IntroSplash({ onDone }: { onDone: () => void }) {
   const [fade] = useState(() => new Animated.Value(0));
   const [zoom] = useState(() => new Animated.Value(1.12));
+  const win = useWindowDimensions();
 
   useEffect(() => {
     const a = Animated.sequence([
@@ -102,9 +108,9 @@ export function IntroSplash({ onDone }: { onDone: () => void }) {
     <Pressable style={[styles.fill, { backgroundColor: C.bg }]} onPress={onDone}>
       <Animated.Image
         source={POSTER}
-        resizeMode="cover"
+        resizeMode="contain"
         onLoadEnd={() => SplashScreen.hideAsync().catch(() => {})}
-        style={[StyleSheet.absoluteFill, { width: '100%', height: '100%', opacity: fade, transform: [{ scale: zoom }] }]}
+        style={[StyleSheet.absoluteFill, { width: win.width, height: win.height, opacity: fade, transform: [{ scale: zoom }] }]}
       />
     </Pressable>
   );
@@ -122,4 +128,7 @@ export const themed = StyleSheet.create({
   ghostText: { color: C.goldLight, fontWeight: '800', fontSize: 16 },
 });
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  poster: { position: 'absolute', top: 0, alignSelf: 'center' },
+});
