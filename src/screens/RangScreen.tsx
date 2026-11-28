@@ -359,6 +359,65 @@ function HandCard({ card, index, legal, myTurn, onPress }: { card: Card; index: 
   );
 }
 
+/** While Rang is being chosen: the chooser's 5 cards fan and bob, and the suits cycle in the middle. */
+function ChoosingAnim({ at, center, label }: { at: Pt; center: Pt; label: string }) {
+  const [t] = useState(() => new Animated.Value(0));
+  const [fan] = useState(() => new Animated.Value(0));
+  const [suitIdx, setSuitIdx] = useState(0);
+  useEffect(() => {
+    Animated.spring(fan, { toValue: 1, friction: 6, useNativeDriver }).start();
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(t, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.sin), useNativeDriver }),
+        Animated.timing(t, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.sin), useNativeDriver }),
+      ]),
+    );
+    loop.start();
+    const iv = setInterval(() => setSuitIdx((i) => (i + 1) % 4), 450);
+    return () => {
+      loop.stop();
+      clearInterval(iv);
+    };
+  }, [t, fan]);
+  const suit = SUITS[suitIdx];
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <Animated.View
+          key={i}
+          style={[
+            styles.moving,
+            {
+              transform: [
+                { translateX: at.x - CW / 2 + (i - 2) * 9 },
+                { translateY: Animated.add(at.y - CH / 2, t.interpolate({ inputRange: [0, 1], outputRange: [0, i % 2 ? -6 : -2] })) },
+                { rotate: fan.interpolate({ inputRange: [0, 1], outputRange: ['0deg', `${(i - 2) * 12}deg`] }) },
+                { scale: 0.8 },
+              ],
+            },
+          ]}
+        >
+          <CardBackView w={CW} h={CH} />
+        </Animated.View>
+      ))}
+      <Animated.View
+        style={[
+          styles.choosingBadge,
+          {
+            left: center.x - 34,
+            top: center.y - 34,
+            transform: [{ scale: t.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1.12] }) }],
+            opacity: t.interpolate({ inputRange: [0, 1], outputRange: [0.75, 1] }),
+          },
+        ]}
+      >
+        <Text style={[styles.choosingSuit, (suit === 'hearts' || suit === 'diamonds') && styles.red]}>{SUIT_SYMBOL[suit]}</Text>
+      </Animated.View>
+      <Text style={[styles.choosingText, { top: center.y + 42 }]}>{label}</Text>
+    </View>
+  );
+}
+
 /** Tap once to arm, tap again within 3s to restart with a fresh deal. */
 function RestartButton({ onRestart }: { onRestart: () => void }) {
   const [armed, setArmed] = useState(false);
@@ -548,6 +607,21 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
               <PileStack count={shownPiles?.[1][1 - myTeam] ?? null} w={34} h={48} label="Their pile" reveal={finished} />
             </View>
 
+            {game.phase === 'choosing' && (
+              <ChoosingAnim
+                key={`choose-${game.chooser}`}
+                at={slot[sideOf(game.chooser)]}
+                center={{ x: cx, y: cy }}
+                label={game.chooser === seat ? 'Pick Rang below' : `${nameOf(game.chooser)} is choosing Rang…`}
+              />
+            )}
+            {game.phase === 'playing' && game.rang && game.tricksPlayed === 0 && game.trick.length === 0 && (
+              <PopIn key={`reveal-${game.rang}-${game.chooser}`} fadeAfter={1600} style={[styles.reveal, { left: cx - 70, top: cy - 70 }]}>
+                <Text style={[styles.revealSuit, (game.rang === 'hearts' || game.rang === 'diamonds') && styles.red]}>{SUIT_SYMBOL[game.rang]}</Text>
+                <Text style={styles.revealText}>RANG</Text>
+              </PopIn>
+            )}
+
             {game.trick.map(({ seat: s, card }) => (
               <MovingCard key={card.id} card={card} from={topLeft(entry[sideOf(s)])} to={topLeft(slot[sideOf(s)])} tilt={TILT[sideOf(s)]} />
             ))}
@@ -734,6 +808,18 @@ const styles = StyleSheet.create({
   suitName: { color: '#ffe48a', fontSize: 11, fontWeight: '700', marginTop: 2, textTransform: 'capitalize' },
   backLink: { color: '#d4af37', fontSize: 16, marginBottom: 4 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  choosingBadge: {
+    position: 'absolute', width: 68, height: 68, borderRadius: 34, backgroundColor: '#f3e9dc', alignItems: 'center', justifyContent: 'center',
+    borderWidth: 3, borderColor: '#d4af37', shadowColor: '#ffd84d', shadowOpacity: 0.9, shadowRadius: 16, elevation: 10,
+  },
+  choosingSuit: { fontSize: 40, color: '#111' },
+  choosingText: { position: 'absolute', left: 0, right: 0, textAlign: 'center', color: '#ffd98a', fontWeight: '800' },
+  reveal: {
+    position: 'absolute', width: 140, height: 140, borderRadius: 70, backgroundColor: '#f3e9dc', alignItems: 'center', justifyContent: 'center',
+    borderWidth: 4, borderColor: '#d4af37', shadowColor: '#c4161f', shadowOpacity: 1, shadowRadius: 24, elevation: 14,
+  },
+  revealSuit: { fontSize: 72, color: '#111', lineHeight: 80 },
+  revealText: { color: '#7a1016', fontWeight: '900', letterSpacing: 4 },
   restart: { color: '#ffd98a', fontWeight: '700' },
   restartArmed: { color: '#ff8a7a' },
   formPanel: { flex: 0, marginVertical: 'auto', margin: 16 },
