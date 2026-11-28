@@ -61,8 +61,14 @@ describe('follow-suit rule', () => {
     assert.match((r as { error: string }).error, /follow suit/);
     assert.equal(validatePlay(hand, c(5, 'hearts'), 'hearts', 'spades').ok, true);
   });
-  test('Rang can be thrown at any time, even when holding the led suit', () => {
-    assert.equal(validatePlay(hand, c(3, 'spades'), 'hearts', 'spades').ok, true);
+  test('Rang cannot be thrown while holding the led suit', () => {
+    const r = validatePlay(hand, c(3, 'spades'), 'hearts', 'spades');
+    assert.equal(r.ok, false);
+    assert.match((r as { error: string }).error, /can't throw Rang/);
+  });
+  test('when Rang is led, Rang must be followed if held', () => {
+    assert.equal(validatePlay(hand, c(3, 'spades'), 'spades', 'spades').ok, true);
+    assert.equal(validatePlay(hand, c(5, 'hearts'), 'spades', 'spades').ok, false);
   });
   test('leader may lead anything, including Rang', () => {
     for (const k of hand) assert.equal(validatePlay(hand, k, null, 'spades').ok, true);
