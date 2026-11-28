@@ -49,7 +49,7 @@ export function useLocalGame(name: string) {
     const p = payload as { suit?: Suit; cardId?: string };
     if (event === 'chooseRang') apply((g) => chooseRang(g, ME, p.suit as Suit));
     else if (event === 'playCard') apply((g) => playCard(g, ME, String(p.cardId)));
-    else if (event === 'playAgain') setGame((g) => startGame(Math.random, ((g.chooser + 1) % 4) as Seat));
+    else if (event === 'playAgain' || event === 'restart') setGame((g) => startGame(Math.random, ((g.chooser + 1) % 4) as Seat));
   };
 
   const room = {

@@ -16,7 +16,6 @@ import {
 
 const PORT = Number(process.env.PORT ?? 3000);
 const TURN_MS = 30_000; // auto-play for a human who doesn't move in time
-const AWAY_MS = 8_000; // auto-play for a disconnected human
 const BOT_MS = 800;
 const AFTER_TRICK_MS = 1_800; // let clients finish the pickup animation
 const ROOM_GRACE_MS = 120_000; // keep a room with nobody online this long
@@ -46,7 +45,7 @@ const io = new Server(http, { cors: { origin: '*' } });
 const isOnline = (p: Player) => !!p.socketId && io.sockets.sockets.has(p.socketId);
 
 function broadcast(room: Room) {
-  const players = room.players.map((p) => ({ name: p.name, connected: p.bot || isOnline(p), bot: p.bot }));
+  const players = room.players.map((p) => ({ name: p.name, connected: p.bot || isOnline(p), bot: p.bot || !isOnline(p) }));
   const turnMsLeft = room.deadline ? Math.max(0, room.deadline - Date.now()) : null;
   room.players.forEach((p, seat) => {
     if (!p.socketId) return;
@@ -86,8 +85,10 @@ function schedule(room: Room) {
   if (!g || g.phase === 'finished') return;
   const actor = room.players[g.phase === 'choosing' ? g.chooser : g.turn];
   const pause = g.trick.length === 0 && g.lastTrick ? AFTER_TRICK_MS : 0;
-  const ms = actor.bot ? BOT_MS + pause : (isOnline(actor) ? TURN_MS : AWAY_MS) + pause;
-  if (!actor.bot) room.deadline = Date.now() + ms;
+  // A player who left is replaced by a bot until they rejoin with the same name.
+  const human = !actor.bot && isOnline(actor);
+  const ms = (human ? TURN_MS : BOT_MS) + pause;
+  if (human) room.deadline = Date.now() + ms;
   room.timer = setTimeout(() => autoMove(room), ms);
 }
 
@@ -167,6 +168,15 @@ io.on('connection', (socket: Socket) => {
     if (!room?.game || room.game.phase !== 'finished') return reject('The game is not over yet.');
     begin(room, ((room.game.chooser + 1) % 4) as Seat); // Rang chooser rotates clockwise
     broadcast(room);
+  });
+
+  // Any seated player can restart the current game with a fresh deal.
+  socket.on('restart', () => {
+    if (!room?.game || mySeat() === -1) return reject('The game has not started.');
+    begin(room, ((room.game.chooser + 1) % 4) as Seat);
+    broadcast(room);
+    const who = room.players[mySeat()]?.name;
+    io.to(room.id).emit('notice', { text: `${who} restarted the game.` });
   });
 
   socket.on('disconnect', () => {

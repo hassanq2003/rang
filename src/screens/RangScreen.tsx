@@ -58,17 +58,18 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
   const [room, setRoom] = useState<RoomPayload | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [online, setOnline] = useState(true);
+  const [lastRoom, setLastRoom] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   /** Room we are in, so an automatic reconnect rejoins the same seat. */
   const roomIdRef = useRef<string | null>(null);
 
   useEffect(() => () => void socketRef.current?.disconnect(), []);
 
-  const connect = (mode: 'join' | 'create') => {
+  const connect = (mode: 'join' | 'create', id: string = roomId) => {
     if (!name.trim()) return setMessage('Enter your name.');
-    if (mode === 'join' && !roomId.trim()) return setMessage('Enter a room number, or create a room.');
+    if (mode === 'join' && !id.trim()) return setMessage('Enter a room number, or create a room.');
     socketRef.current?.disconnect();
-    roomIdRef.current = mode === 'join' ? roomId.trim() : null;
+    roomIdRef.current = mode === 'join' ? id.trim() : null;
     setMessage('Connecting to server… (a sleeping free server can take ~30s)');
     const s = io(serverUrl, { transports: ['websocket', 'polling'], timeout: 40000, reconnectionDelayMax: 4000 });
     socketRef.current = s;
@@ -89,6 +90,7 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
       setMessage(null);
     });
     s.on('rejected', ({ reason }: { reason: string }) => setMessage(reason));
+    s.on('notice', ({ text }: { text: string }) => setMessage(text));
   };
 
   const emit = (event: string, payload: object) => socketRef.current?.emit(event, payload);
@@ -96,6 +98,7 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
   const leave = () => {
     socketRef.current?.disconnect();
     socketRef.current = null;
+    setLastRoom(roomIdRef.current);
     roomIdRef.current = null;
     setRoom(null);
     setMessage(null);
@@ -123,6 +126,11 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
           <Pressable style={[styles.button, styles.buttonAlt]} onPress={() => connect('join')}>
             <Text style={[styles.buttonText, styles.buttonAltText]}>Join room</Text>
           </Pressable>
+          {lastRoom && (
+            <Pressable style={[styles.button, styles.buttonAlt]} onPress={() => connect('join', lastRoom)}>
+              <Text style={[styles.buttonText, styles.buttonAltText]}>↩ Rejoin room {lastRoom}</Text>
+            </Pressable>
+          )}
           {message && <Text style={styles.error}>{message}</Text>}
         </View>
       </SafeAreaView>
@@ -351,6 +359,28 @@ function HandCard({ card, index, legal, myTurn, onPress }: { card: Card; index: 
   );
 }
 
+/** Tap once to arm, tap again within 3s to restart with a fresh deal. */
+function RestartButton({ onRestart }: { onRestart: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 3000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <Pressable
+      onPress={() => {
+        if (armed) {
+          setArmed(false);
+          onRestart();
+        } else setArmed(true);
+      }}
+    >
+      <Text style={[styles.restart, armed && styles.restartArmed]}>{armed ? 'Tap to confirm' : '↻ Restart'}</Text>
+    </Pressable>
+  );
+}
+
 /** Seconds until the server auto-plays the current turn; turns red for the last 10s. */
 function Countdown({ at }: { at: number }) {
   const [now, setNow] = useState(() => Date.now());
@@ -409,7 +439,10 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
           </Text>
         </PopIn>
       )}
-      <Pressable onPress={onLeave}><Text style={styles.leave}>Leave</Text></Pressable>
+      <View style={styles.headerActions}>
+        {game && <RestartButton onRestart={() => emit('restart', {})} />}
+        <Pressable onPress={onLeave}><Text style={styles.leave}>Leave</Text></Pressable>
+      </View>
     </View>
   );
 
@@ -473,7 +506,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
         <View style={styles.nameRow}>
           {game.phase === 'playing' && game.turn === s && <TurnPulse />}
           <Text style={[styles.seatName, teamOf(s) === myTeam && styles.allyName, game.turn === s && game.phase === 'playing' && styles.activeSeat]}>
-            {nameOf(s)}{s === seat ? ' (you)' : ''}{s === game.chooser ? ' ★' : ''}{!players[s]?.connected ? ' ⚠' : ''}
+            {nameOf(s)}{s === seat ? ' (you)' : ''}{s === game.chooser ? ' ★' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
           </Text>
         </View>
         <Text style={styles.small}>{game.handCounts[s]} in hand</Text>
@@ -700,6 +733,9 @@ const styles = StyleSheet.create({
   suitCard: { width: 62, height: 90, borderRadius: 5, backgroundColor: '#fff' },
   suitName: { color: '#ffe48a', fontSize: 11, fontWeight: '700', marginTop: 2, textTransform: 'capitalize' },
   backLink: { color: '#d4af37', fontSize: 16, marginBottom: 4 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  restart: { color: '#ffd98a', fontWeight: '700' },
+  restartArmed: { color: '#ff8a7a' },
   formPanel: { flex: 0, marginVertical: 'auto', margin: 16 },
   red: { color: '#c0392b' },
   handScroll: { flexGrow: 0 },
