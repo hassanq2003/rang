@@ -57,15 +57,15 @@ export function useGameSounds(game: PlayerView | null, seat: Seat, message: stri
     if (game.tricksPlayed > p.tricksPlayed) {
       playSound('play');
       playSound('collect', holdMs);
-      if (game.lastTrick?.banked != null) playSound('bank', holdMs + 250);
+      if (game.lastTrick?.collected) playSound('bank', holdMs + 250);
     }
-    if (!p.rang && game.rang) playSound('rang');
-    if (game.phase === 'playing' && game.turn === seat && (p.turn !== seat || p.phase !== 'playing')) {
+    if ((!p.revealed && game.revealed) || (!p.rang && game.rang)) playSound('rang');
+    if (game.phase !== 'finished' && game.turn === seat && (p.turn !== seat || p.phase !== game.phase)) {
       playSound('turn', game.trick.length === 0 && game.tricksPlayed > 0 ? holdMs + 500 : 150);
     }
     if (game.phase === 'finished' && p.phase !== 'finished' && game.result) {
       const w = game.result.winner;
-      playSound(w !== 'draw' && w === seat % 2 ? 'win' : 'lose', holdMs + 600);
+      playSound(w === seat % 2 ? 'win' : 'lose', holdMs + 600);
     }
   }, [game, seat, holdMs]);
 

@@ -1,269 +1,191 @@
-import { test, describe } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  beats,
-  botCard,
-  botChooseRang,
-  chooseRang,
-  computeResult,
-  createDeck,
-  makeCard as c,
-  playCard,
-  recordTrickWin,
-  startGame,
-  trickWinner,
-  validatePlay,
-  viewFor,
-  type Card,
-  type GameState,
-  type PileState,
-  type Seat,
+  makeCard, createDeck, trickWinner, validatePlay, startGame, placeBid, chooseRang, reveal, canReveal, playCard,
+  computeResult, botStep, viewFor, teamOf, partnerOf, minNextBid,
+  type GameState, type Seat, type Play, type Result,
 } from './rang.ts';
 
-const trick = (n: number): Card[] => [c(2, 'clubs'), c(3, 'clubs'), c(4, 'clubs'), c(5, 'clubs')].map((k) => ({ ...k, id: `${k.id}#${n}` }));
-const emptyPiles = (): PileState => ({ tempPiles: [[], [], [], []], permanentPiles: [[], []], streak: null });
-const tempCount = (p: PileState, s: Seat) => p.tempPiles[s].flat().length;
+const unwrap = <T>(r: Result<T>): T => {
+  if (!r.ok) throw new Error(r.error);
+  return r.value;
+};
+const p = (seat: Seat, rank: Parameters<typeof makeCard>[0], suit: Parameters<typeof makeCard>[1]): Play => ({ seat, card: makeCard(rank, suit) });
 
-describe('ranking', () => {
-  test('non-Rang suits rank A K Q J 10 … 2', () => {
-    const order = [14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2] as const;
-    for (let i = 0; i < order.length - 1; i++) {
-      assert.ok(beats(c(order[i], 'hearts'), c(order[i + 1], 'hearts'), 'hearts', 'spades'));
-      assert.ok(!beats(c(order[i + 1], 'hearts'), c(order[i], 'hearts'), 'hearts', 'spades'));
+/** Seeded RNG so games are reproducible. */
+function rng(seed = 1) {
+  let s = seed;
+  return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
+}
+
+/** A game in the playing phase with chosen hands (bidder 0, rang hearts hidden, not yet revealed). */
+function playing(hands: GameState['hands'], over: Partial<GameState> = {}): GameState {
+  return {
+    ...startGame(rng(), 3),
+    phase: 'playing', stock: [], hands, turn: 0, bids: [], bidder: 0, bid: 8, rang: 'hearts',
+    hiddenCard: makeCard(2, 'hearts'), ...over,
+  };
+}
+
+test('deck has 52 unique cards', () => {
+  const ids = new Set(createDeck().map((c) => c.id));
+  assert.equal(ids.size, 52);
+});
+
+test('teams: partners sit opposite', () => {
+  assert.equal(partnerOf(0), 2);
+  assert.equal(partnerOf(1), 3);
+  assert.equal(teamOf(0), teamOf(2));
+  assert.notEqual(teamOf(0), teamOf(1));
+});
+
+test('start deals 5 each and bidding starts left of the dealer', () => {
+  const s = startGame(rng(), 2);
+  assert.equal(s.phase, 'bidding');
+  assert.deepEqual(s.hands.map((h) => h.length), [5, 5, 5, 5]);
+  assert.equal(s.stock.length, 32);
+  assert.equal(s.turn, 3);
+});
+
+test('bids must be 8–13 and higher than the current bid', () => {
+  let s = startGame(rng(), 3); // seat 0 bids first
+  assert.equal(placeBid(s, 0, 7).ok, false);
+  assert.equal(placeBid(s, 0, 14).ok, false);
+  assert.equal(placeBid(s, 1, 8).ok, false, 'not your turn');
+  s = unwrap(placeBid(s, 0, 9));
+  assert.equal(minNextBid(s.bids), 10);
+  assert.equal(placeBid(s, 1, 9).ok, false);
+  s = unwrap(placeBid(s, 1, 'pass'));
+  s = unwrap(placeBid(s, 2, 11));
+  s = unwrap(placeBid(s, 3, 'pass'));
+  assert.equal(s.phase, 'choosing');
+  assert.equal(s.bidder, 2);
+  assert.equal(s.bid, 11);
+  assert.equal(s.turn, 2);
+});
+
+test('if all four pass, the first player becomes bidder with 8', () => {
+  let s = startGame(rng(), 1);
+  for (const seat of [2, 3, 0, 1] as Seat[]) s = unwrap(placeBid(s, seat, 'pass'));
+  assert.equal(s.bidder, 2);
+  assert.equal(s.bid, 8);
+});
+
+test('choosing hides a card, sets the rang and deals to 13', () => {
+  let s = startGame(rng(), 3);
+  for (const seat of [0, 1, 2, 3] as Seat[]) s = unwrap(placeBid(s, seat, seat === 1 ? 8 : 'pass'));
+  const hidden = s.hands[1][0];
+  assert.equal(chooseRang(s, 0, hidden.id).ok, false, 'only the bidder chooses');
+  s = unwrap(chooseRang(s, 1, hidden.id));
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.rang, hidden.suit);
+  assert.equal(s.hiddenCard?.id, hidden.id);
+  assert.deepEqual(s.hands.map((h) => h.length), [13, 12, 13, 13]);
+  assert.equal(s.stock.length, 0);
+  assert.equal(s.turn, 1, 'bidder leads');
+  const all = new Set([...s.hands.flat(), hidden].map((c) => c.id));
+  assert.equal(all.size, 52);
+});
+
+test('hidden rang: highest of the led suit wins', () => {
+  const plays = [p(0, 10, 'clubs'), p(1, 2, 'hearts'), p(2, 14, 'clubs'), p(3, 14, 'spades')];
+  assert.equal(trickWinner(plays, null), 2);
+});
+
+test('revealed rang: any rang beats other suits, even 2 over Ace', () => {
+  const plays = [p(0, 14, 'clubs'), p(1, 2, 'hearts'), p(2, 13, 'clubs'), p(3, 5, 'spades')];
+  assert.equal(trickWinner(plays, 'hearts'), 1);
+  const two = [p(0, 14, 'clubs'), p(1, 2, 'hearts'), p(2, 3, 'hearts'), p(3, 5, 'spades')];
+  assert.equal(trickWinner(two, 'hearts'), 2, 'highest rang wins');
+});
+
+test('must follow suit when possible, otherwise any card', () => {
+  const hand = [makeCard(5, 'clubs'), makeCard(9, 'hearts')];
+  assert.equal(validatePlay(hand, hand[1], 'clubs').ok, false);
+  assert.equal(validatePlay(hand, hand[0], 'clubs').ok, true);
+  assert.equal(validatePlay(hand, hand[1], 'spades').ok, true);
+});
+
+test('reveal: bidder any time, others only when void in the led suit on their turn', () => {
+  let s = playing([[makeCard(5, 'clubs')], [makeCard(6, 'spades')], [makeCard(7, 'clubs')], [makeCard(8, 'clubs')]]);
+  assert.equal(canReveal(s, 0), true);
+  assert.equal(canReveal(s, 1), false, 'no trick led yet');
+  s = unwrap(playCard(s, 0, '5_clubs'));
+  assert.equal(canReveal(s, 1), true, 'seat 1 has no clubs');
+  assert.equal(canReveal(s, 2), false, 'not their turn');
+  s = unwrap(reveal(s, 1));
+  assert.equal(s.revealed, true);
+  assert.equal(s.revealedBy, 1);
+  assert.equal(s.hiddenCard, null);
+  assert.ok(s.hands[0].some((c) => c.id === '2_hearts'), 'hidden card returns to the bidder');
+});
+
+test('player who can follow suit cannot reveal', () => {
+  let s = playing([[makeCard(5, 'clubs')], [makeCard(6, 'clubs')], [makeCard(7, 'clubs')], [makeCard(8, 'clubs')]]);
+  s = unwrap(playCard(s, 0, '5_clubs'));
+  assert.equal(reveal(s, 1).ok, false);
+});
+
+test('bidder cannot play the hidden card before revealing', () => {
+  const s = playing([[makeCard(5, 'clubs')], [], [], []]);
+  assert.equal(playCard(s, 0, '2_hearts').ok, false);
+});
+
+test('before reveal each trick goes straight to the winning team', () => {
+  let s = playing([[makeCard(5, 'clubs')], [makeCard(14, 'clubs')], [makeCard(7, 'clubs')], [makeCard(8, 'clubs')]]);
+  for (const [seat, id] of [[0, '5_clubs'], [1, '14_clubs'], [2, '7_clubs'], [3, '8_clubs']] as [Seat, string][]) s = unwrap(playCard(s, seat, id));
+  assert.deepEqual(s.teamTricks, [0, 1]);
+  assert.equal(s.pot, 0);
+  assert.equal(s.lastTrick?.to, 'team');
+  assert.equal(s.turn, 1, 'winner leads');
+});
+
+test('after reveal tricks pile in the middle until the same player wins twice in a row', () => {
+  const C = (r: Parameters<typeof makeCard>[0]) => makeCard(r, 'clubs');
+  let s = playing(
+    [[C(2), C(3), C(4)], [C(14), C(13), C(5)], [C(6), C(7), C(8)], [C(9), C(10), C(11)]],
+    { revealed: true, hiddenCard: null, revealedBy: 0, revealedAt: 0 },
+  );
+  const trick = (ids: [Seat, string][]) => { for (const [seat, id] of ids) s = unwrap(playCard(s, seat, id)); };
+  trick([[0, '2_clubs'], [1, '5_clubs'], [2, '6_clubs'], [3, '9_clubs']]); // seat 3 wins
+  assert.equal(s.pot, 1);
+  assert.deepEqual(s.teamTricks, [0, 0]);
+  trick([[3, '10_clubs'], [0, '3_clubs'], [1, '14_clubs'], [2, '7_clubs']]); // seat 1 wins: streak broken
+  assert.equal(s.pot, 2);
+  assert.equal(s.lastTrick?.collected, null);
+  trick([[1, '13_clubs'], [2, '8_clubs'], [3, '11_clubs'], [0, '4_clubs']]); // seat 1 again: collects
+  assert.equal(s.pot, 0);
+  assert.deepEqual(s.teamTricks, [0, 3]);
+  assert.deepEqual(s.lastTrick?.collected, { team: 1, tricks: 3 });
+});
+
+test('winning: bidding team needs at least its bid', () => {
+  assert.equal(computeResult({ bid: 8, bidder: 0, teamTricks: [8, 5], pot: 0 }).winner, 0);
+  assert.equal(computeResult({ bid: 9, bidder: 0, teamTricks: [8, 3], pot: 2 }).winner, 1);
+  assert.equal(computeResult({ bid: 9, bidder: 3, teamTricks: [4, 9], pot: 0 }).winner, 1);
+});
+
+test('views hide the rang from everyone but the bidder until revealed', () => {
+  const s = playing([[makeCard(5, 'clubs')], [makeCard(6, 'spades')], [], []]);
+  assert.equal(viewFor(s, 0).rang, 'hearts');
+  assert.equal(viewFor(s, 0).hiddenCard?.id, '2_hearts');
+  assert.equal(viewFor(s, 2).rang, null, 'not even the partner');
+  assert.equal(viewFor(s, 2).hiddenCard, null);
+  assert.equal(viewFor({ ...s, revealed: true }, 2).rang, 'hearts');
+  assert.deepEqual(viewFor(s, 1).hand.map((c) => c.id), ['6_spades']);
+});
+
+test('bots finish whole games legally with 13 tricks accounted for', () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    let s = startGame(rng(seed));
+    let steps = 0;
+    while (s.phase !== 'finished') {
+      s = unwrap(botStep(s));
+      assert.ok(++steps < 200, 'game must end');
     }
-  });
-  test('any Rang card beats any non-Rang card', () => {
-    assert.ok(beats(c(2, 'spades'), c(14, 'hearts'), 'hearts', 'spades'));
-  });
-  test('higher Rang beats lower Rang', () => {
-    assert.ok(beats(c(14, 'spades'), c(13, 'spades'), 'hearts', 'spades'));
-    assert.ok(!beats(c(3, 'spades'), c(10, 'spades'), 'hearts', 'spades'));
-  });
-  test('an off-suit non-Rang card never wins', () => {
-    assert.ok(!beats(c(14, 'diamonds'), c(2, 'hearts'), 'hearts', 'spades'));
-  });
-  test('trickWinner picks highest led card, or highest Rang', () => {
-    const plays = (cards: Card[]) => cards.map((card, i) => ({ seat: i as Seat, card }));
-    assert.equal(trickWinner(plays([c(5, 'hearts'), c(14, 'diamonds'), c(12, 'hearts'), c(9, 'hearts')]), 'spades'), 2);
-    assert.equal(trickWinner(plays([c(14, 'hearts'), c(2, 'spades'), c(13, 'hearts'), c(3, 'spades')]), 'spades'), 3);
-    assert.equal(trickWinner(plays([c(14, 'spades'), c(2, 'hearts'), c(13, 'spades'), c(3, 'clubs')]), 'spades'), 0);
-  });
-  test('deck has 52 unique cards', () => {
-    assert.equal(new Set(createDeck().map((k) => k.id)).size, 52);
-  });
-});
-
-describe('follow-suit rule', () => {
-  const hand = [c(5, 'hearts'), c(9, 'clubs'), c(3, 'spades')];
-  test('must play led suit when holding it', () => {
-    const r = validatePlay(hand, c(9, 'clubs'), 'hearts', 'spades');
-    assert.equal(r.ok, false);
-    assert.match((r as { error: string }).error, /follow suit/);
-    assert.equal(validatePlay(hand, c(5, 'hearts'), 'hearts', 'spades').ok, true);
-  });
-  test('Rang cannot be thrown while holding the led suit', () => {
-    const r = validatePlay(hand, c(3, 'spades'), 'hearts', 'spades');
-    assert.equal(r.ok, false);
-    assert.match((r as { error: string }).error, /can't throw Rang/);
-  });
-  test('when Rang is led, Rang must be followed if held', () => {
-    assert.equal(validatePlay(hand, c(3, 'spades'), 'spades', 'spades').ok, true);
-    assert.equal(validatePlay(hand, c(5, 'hearts'), 'spades', 'spades').ok, false);
-  });
-  test('leader may lead anything, including Rang', () => {
-    for (const k of hand) assert.equal(validatePlay(hand, k, null, 'spades').ok, true);
-  });
-  test('cannot play a card not in hand', () => {
-    assert.equal(validatePlay(hand, c(14, 'hearts'), null, 'spades').ok, false);
-  });
-});
-
-describe('Rang rule', () => {
-  test('void in led suit may play Rang or any other card', () => {
-    const hand = [c(9, 'clubs'), c(3, 'spades')];
-    assert.equal(validatePlay(hand, c(9, 'clubs'), 'hearts', 'spades').ok, true);
-    assert.equal(validatePlay(hand, c(3, 'spades'), 'hearts', 'spades').ok, true);
-  });
-  test('void in led suit and Rang may play anything', () => {
-    const hand = [c(9, 'clubs'), c(3, 'diamonds')];
-    assert.equal(validatePlay(hand, c(9, 'clubs'), 'hearts', 'spades').ok, true);
-    assert.equal(validatePlay(hand, c(3, 'diamonds'), 'hearts', 'spades').ok, true);
-  });
-});
-
-describe('win-pile pairing', () => {
-  test('specification example', () => {
-    const A: Seat = 0;
-    const B: Seat = 1;
-    let p = emptyPiles();
-    p = recordTrickWin(p, A, trick(1));
-    assert.equal(tempCount(p, A), 4);
-    assert.equal(p.permanentPiles[0].length, 0);
-    p = recordTrickWin(p, A, trick(2));
-    assert.equal(tempCount(p, A), 0);
-    assert.equal(p.permanentPiles[0].length, 8);
-    p = recordTrickWin(p, A, trick(3));
-    assert.equal(tempCount(p, A), 4);
-    assert.equal(p.permanentPiles[0].length, 8);
-    p = recordTrickWin(p, A, trick(4));
-    assert.equal(tempCount(p, A), 0);
-    assert.equal(p.permanentPiles[0].length, 16);
-    assert.deepEqual(p.permanentPiles[0].map((k) => k.id.split('#')[1]), ['1', '1', '1', '1', '2', '2', '2', '2', '3', '3', '3', '3', '4', '4', '4', '4']);
-    p = recordTrickWin(p, B, trick(5));
-    assert.equal(tempCount(p, B), 4);
-    assert.equal(p.permanentPiles[1].length, 0);
-    assert.deepEqual(p.streak, { seat: B, count: 1 });
-  });
-  test('a teammate win breaks the streak and takes the temporary pile', () => {
-    let p = emptyPiles();
-    p = recordTrickWin(p, 0, trick(1));
-    p = recordTrickWin(p, 2, trick(2));
-    assert.equal(p.permanentPiles[0].length, 0);
-    assert.equal(tempCount(p, 0), 0);
-    assert.equal(tempCount(p, 2), 8);
-  });
-  test('A wins, B wins: A\'s temporary pile passes to B', () => {
-    let p = emptyPiles();
-    p = recordTrickWin(p, 0, trick(1));
-    p = recordTrickWin(p, 1, trick(2));
-    assert.equal(tempCount(p, 0), 0);
-    assert.equal(tempCount(p, 1), 8);
-    assert.deepEqual(p.streak, { seat: 1, count: 1 });
-  });
-  test('passed cards are banked when the new winner wins twice in a row', () => {
-    let p = emptyPiles();
-    p = recordTrickWin(p, 0, trick(1));
-    p = recordTrickWin(p, 1, trick(2));
-    p = recordTrickWin(p, 1, trick(3));
-    assert.deepEqual(p.permanentPiles[1].map((k) => k.id.split('#')[1]), ['1', '1', '1', '1', '2', '2', '2', '2', '3', '3', '3', '3']);
-    assert.equal(p.permanentPiles[0].length, 0);
-    assert.equal(tempCount(p, 1), 0);
-  });
-  test('passing continues around the table until someone wins twice', () => {
-    let p = emptyPiles();
-    p = recordTrickWin(p, 0, trick(1));
-    p = recordTrickWin(p, 1, trick(2));
-    p = recordTrickWin(p, 2, trick(3));
-    p = recordTrickWin(p, 0, trick(4));
-    assert.equal(tempCount(p, 0), 16);
-    p = recordTrickWin(p, 0, trick(5));
-    assert.equal(p.permanentPiles[0].length, 20);
-    assert.equal(p.tempPiles.flat(2).length, 0);
-  });
-});
-
-describe('end-of-game count', () => {
-  test('more permanent cards wins; temporary piles ignored', () => {
-    assert.deepEqual(computeResult([trick(1).concat(trick(2)), trick(3)]), { permanentCounts: [8, 4], winner: 0 });
-    assert.deepEqual(computeResult([[], trick(1)]), { permanentCounts: [0, 4], winner: 1 });
-  });
-  test('equal permanent piles is a draw', () => {
-    assert.equal(computeResult([trick(1), trick(2)]).winner, 'draw');
-    assert.equal(computeResult([[], []]).winner, 'draw');
-  });
-});
-
-describe('full game flow', () => {
-  const seeded = (seed: number) => () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-
-  test('chooser gets 5 cards, then everyone 13', () => {
-    const s = startGame(seeded(7), 2);
-    assert.equal(s.hands[2].length, 5);
-    assert.deepEqual([s.hands[0].length, s.hands[1].length, s.hands[3].length], [0, 0, 0]);
-    const first5 = s.hands[2].map((k) => k.id);
-    assert.equal(chooseRang(s, 1, 'hearts').ok, false);
-    const r = chooseRang(s, 2, 'hearts');
-    assert.ok(r.ok);
-    const g = r.value;
-    assert.deepEqual(g.hands.map((h) => h.length), [13, 13, 13, 13]);
-    assert.deepEqual(g.hands[2].slice(0, 5).map((k) => k.id), first5);
-    assert.equal(new Set(g.hands.flat().map((k) => k.id)).size, 52);
-    assert.equal(g.turn, 2);
-  });
-
-  test('rejects out-of-turn and illegal moves; plays to completion', () => {
-    const r = chooseRang(startGame(seeded(42), 0), 0, 'spades');
-    assert.ok(r.ok);
-    let g: GameState = r.value;
-    const wrong = playCard(g, 1, g.hands[1][0].id);
-    assert.equal(wrong.ok, false);
-    assert.match((wrong as { error: string }).error, /not your turn/);
-
-    while (g.phase === 'playing') {
-      const seat = g.turn;
-      const led = g.trick[0]?.card.suit ?? null;
-      const hand = g.hands[seat];
-      const illegal = hand.find((k) => !validatePlay(hand, k, led, 'spades').ok);
-      if (illegal) assert.equal(playCard(g, seat, illegal.id).ok, false);
-      const legal = hand.find((k) => validatePlay(hand, k, led, 'spades').ok)!;
-      const res = playCard(g, seat, legal.id);
-      assert.ok(res.ok);
-      g = res.value;
-    }
-    assert.equal(g.tricksPlayed, 13);
-    const temp = g.tempPiles.flat(2).length;
-    assert.equal(g.permanentPiles[0].length + g.permanentPiles[1].length + temp, 52);
-    assert.ok(g.result);
-    assert.equal(playCard(g, g.turn, 'x').ok, false);
-    const v = viewFor(g, 1);
-    assert.ok(v.permanentCounts.every((n) => n !== null), 'all piles revealed at the end');
-  });
-
-  test('lastTrick.banked marks a pair moving to the permanent pile', () => {
-    let g = chooseRang(startGame(seeded(3), 0), 0, 'spades');
-    assert.ok(g.ok);
-    let s = g.value;
-    const banks: (number | null)[] = [];
-    while (s.phase === 'playing') {
-      const hand = s.hands[s.turn];
-      const led = s.trick[0]?.card.suit ?? null;
-      const card = hand.find((k) => validatePlay(hand, k, led, 'spades').ok)!;
-      const before = s.permanentPiles.map((p) => p.length);
-      g = playCard(s, s.turn, card.id);
-      assert.ok(g.ok);
-      s = g.value;
-      if (s.trick.length === 0 && s.lastTrick) {
-        const grew = s.permanentPiles.findIndex((p, t) => p.length > before[t]);
-        banks.push(s.lastTrick.banked);
-        assert.equal(s.lastTrick.banked, grew === -1 ? null : grew);
-      }
-    }
-    assert.equal(banks.length, 13);
-  });
-});
-
-describe('bots', () => {
-  test('bots always make legal moves through full games', () => {
-    for (let seed = 1; seed <= 20; seed++) {
-      let x = seed;
-      const rng = () => ((x = (x * 16807) % 2147483647) - 1) / 2147483646;
-      let s = startGame(rng);
-      const r = chooseRang(s, s.chooser, botChooseRang(s.hands[s.chooser]));
-      assert.ok(r.ok);
-      s = r.value;
-      while (s.phase === 'playing') {
-        const res = playCard(s, s.turn, botCard(s, s.turn).id);
-        assert.ok(res.ok, !res.ok ? res.error : '');
-        s = res.value;
-      }
-      assert.ok(s.result);
-    }
-  });
-  test('botChooseRang picks the longest suit', () => {
-    assert.equal(botChooseRang([c(2, 'clubs'), c(3, 'clubs'), c(4, 'clubs'), c(14, 'hearts'), c(13, 'spades')]), 'clubs');
-  });
-});
-
-describe('player view', () => {
-  test('hides other hands and opponent piles mid-game', () => {
-    const r = chooseRang(startGame(() => 0.5, 0), 0, 'hearts');
-    assert.ok(r.ok);
-    const g = { ...r.value, permanentPiles: [trick(1).concat(trick(2)), trick(3).concat(trick(4))] as [Card[], Card[]] };
-    const v = viewFor(g, 0);
-    assert.equal(v.hand.length, 13);
-    assert.equal((v as unknown as { hands?: unknown }).hands, undefined);
-    assert.deepEqual(v.permanentCounts, [8, null]);
-    assert.deepEqual(v.tempPileCounts, [0, null, 0, null]);
-    assert.deepEqual(viewFor(g, 1).permanentCounts, [null, 8]);
-  });
+    const r = s.result!;
+    assert.equal(r.tricks[0] + r.tricks[1] + r.uncollected, 13);
+    assert.ok(r.bid >= 8 && r.bid <= 13);
+    assert.equal(r.winner, r.tricks[r.biddingTeam] >= r.bid ? r.biddingTeam : 1 - r.biddingTeam);
+  }
 });

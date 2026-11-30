@@ -2,16 +2,18 @@
 import { createServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import {
-  botCard,
-  botChooseRang,
+  botStep,
   chooseRang,
+  nextSeat,
+  placeBid,
   playCard,
+  reveal,
   startGame,
   viewFor,
+  type BidValue,
   type GameState,
   type Result,
   type Seat,
-  type Suit,
 } from '../src/game/rang.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -73,8 +75,7 @@ function apply(room: Room, move: (g: GameState) => Result<GameState>): string | 
 function autoMove(room: Room) {
   const g = room.game;
   if (!g) return;
-  if (g.phase === 'choosing') apply(room, (s) => chooseRang(s, s.chooser, botChooseRang(s.hands[s.chooser])));
-  else if (g.phase === 'playing') apply(room, (s) => playCard(s, s.turn, botCard(s, s.turn).id));
+  if (g.phase !== 'finished') apply(room, botStep);
 }
 
 function schedule(room: Room) {
@@ -83,7 +84,7 @@ function schedule(room: Room) {
   room.deadline = null;
   const g = room.game;
   if (!g || g.phase === 'finished') return;
-  const actor = room.players[g.phase === 'choosing' ? g.chooser : g.turn];
+  const actor = room.players[g.turn];
   const pause = g.trick.length === 0 && g.lastTrick ? AFTER_TRICK_MS : 0;
   // A player who left is replaced by a bot until they rejoin with the same name.
   const human = !actor.bot && isOnline(actor);
@@ -92,8 +93,8 @@ function schedule(room: Room) {
   room.timer = setTimeout(() => autoMove(room), ms);
 }
 
-function begin(room: Room, chooser?: Seat) {
-  room.game = startGame(Math.random, chooser);
+function begin(room: Room, dealer?: Seat) {
+  room.game = startGame(Math.random, dealer);
   schedule(room);
 }
 
@@ -152,28 +153,30 @@ io.on('connection', (socket: Socket) => {
     broadcast(room);
   });
 
-  socket.on('chooseRang', ({ suit }: { suit: Suit }) => {
+  const act = (move: (g: GameState, seat: Seat) => Result<GameState>) => {
     if (!room) return reject('Join a room first.');
-    const err = apply(room, (g) => chooseRang(g, mySeat() as Seat, suit));
+    const err = apply(room, (g) => move(g, mySeat() as Seat));
     if (err) reject(err);
-  });
+  };
+
+  socket.on('bid', ({ bid }: { bid: BidValue }) => act((g, s) => placeBid(g, s, bid === 'pass' ? 'pass' : Number(bid))));
+  socket.on('chooseRang', ({ cardId }: { cardId: string }) => act((g, s) => chooseRang(g, s, String(cardId))));
+  socket.on('reveal', () => act(reveal));
 
   socket.on('playCard', ({ cardId }: { cardId: string }) => {
-    if (!room) return reject('Join a room first.');
-    const err = apply(room, (g) => playCard(g, mySeat() as Seat, String(cardId)));
-    if (err) reject(err);
+    act((g, s) => playCard(g, s, String(cardId)));
   });
 
   socket.on('playAgain', () => {
     if (!room?.game || room.game.phase !== 'finished') return reject('The game is not over yet.');
-    begin(room, ((room.game.chooser + 1) % 4) as Seat); // Rang chooser rotates clockwise
+    begin(room, nextSeat(room.game.dealer)); // the deal rotates clockwise
     broadcast(room);
   });
 
   // Any seated player can restart the current game with a fresh deal.
   socket.on('restart', () => {
     if (!room?.game || mySeat() === -1) return reject('The game has not started.');
-    begin(room, ((room.game.chooser + 1) % 4) as Seat);
+    begin(room, nextSeat(room.game.dealer));
     broadcast(room);
     const who = room.players[mySeat()]?.name;
     io.to(room.id).emit('notice', { text: `${who} restarted the game.` });
