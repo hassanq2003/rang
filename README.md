@@ -61,6 +61,7 @@ Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms
 5. **Reveal.** The bidder can reveal at any time; any player who can't follow suit can reveal on their turn. From then on **any rang beats any other suit** (even the 2 beats an Ace).
 6. **Collect.** Before the reveal each trick goes straight to the winning team. After it, tricks pile up in the **middle** and are taken only when the **same player wins two tricks in a row**.
 7. **Win.** The bidding team wins if it takes **at least its bid**; otherwise the defenders win.
+
 ## 🏗️ Architecture
 
 ```
@@ -89,6 +90,7 @@ npx expo start                  # press a (Android), i (iOS) or w (web)
 
 | Command | What it does |
 |---|---|
+| `npm run web` | Starts the app directly in your web browser (`expo start --web`) |
 | `npm test` | Runs 17 rules unit tests |
 | `npm run server` | Starts the game server on `:3000` (for **Local room**) |
 | `npx tsc --noEmit` | Type check |
