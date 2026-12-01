@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 import { CARDS } from '../../cards';
-import { SUITS, makeCard, rankLabel, teamOf, type Card, type PlayerView, type Seat, type Suit } from '../game/rang';
+import { SUITS, rankLabel, teamOf, type Card, type PlayerView, type Seat, type Suit } from '../game/rang';
 import { useGameSounds } from '../game/sounds';
 import { ThemedBackground, themed } from '../theme';
 import { recordFrom, saveGame, type GameMode } from '../game/history';
@@ -470,12 +470,10 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
     [game],
   );
 
-  // Pile visuals update only after the flying cards land.
-  const collecting = !!game && game.trick.length === 0 && !!game.lastTrick && game.phase !== 'choosing';
-  const pileKey = JSON.stringify(game ? [game.tempPileCounts, game.permanentCounts] : null);
-  const shownPiles = JSON.parse(useDelayed(pileKey, collecting ? HOLD_MS + FLY_MS + 300 : 0)) as
-    | [(number | null)[], (number | null)[]]
-    | null;
+  // Trick counts update only after the flying cards land.
+  const collecting = !!game && game.trick.length === 0 && !!game.lastTrick && (game.phase === 'playing' || game.phase === 'finished');
+  const pileKey = JSON.stringify(game ? [game.teamTricks, game.pot] : null);
+  const shownPiles = JSON.parse(useDelayed(pileKey, collecting ? HOLD_MS + FLY_MS + 300 : 0)) as [[number, number], number] | null;
   useGameSounds(game, seat, message, HOLD_MS);
 
   // Save to history once, when this client sees the game change to finished.
@@ -488,13 +486,15 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
     if (rec) saveGame(rec).catch((e) => console.warn('History save failed', e));
   }, [game, seat, players, mode, room.roomId]);
 
+  const isRed = (s: Suit) => s === 'hearts' || s === 'diamonds';
   const header = (
     <View style={styles.header}>
       <Text style={styles.headerText}>Room {room.roomId}</Text>
-      {game?.rang && (
-        <PopIn style={styles.rangBadge}>
-          <Text style={[styles.rangBadgeText, (game.rang === 'hearts' || game.rang === 'diamonds') && styles.red]}>
-            Rang {SUIT_SYMBOL[game.rang]}
+      {game && game.bid !== null && (
+        <PopIn key={`rang-${game.revealed}-${game.rang}`} style={styles.rangBadge}>
+          <Text style={[styles.rangBadgeText, game.rang && isRed(game.rang) && styles.red]}>
+            {game.rang ? `Rang ${SUIT_SYMBOL[game.rang]}${game.revealed ? '' : ' (hidden)'}  ·  ` : game.hasHiddenCard ? 'Rang 🂠 hidden  ·  ' : ''}
+            {`Bid ${game.bid}`}
           </Text>
         </PopIn>
       )}
@@ -545,54 +545,70 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
     left: { x: -40, y: cy },
     right: { x: W + 40, y: cy },
   };
-  const tempPilePt: Record<Side, Pt> = {
-    bottom: { x: cx + 70, y: H - 24 },
-    top: { x: cx + 70, y: 30 },
-    left: { x: 30, y: cy + 40 },
-    right: { x: W - 30, y: cy + 40 },
-  };
   const teamPilePt = (team: number): Pt => (team === myTeam ? { x: 32, y: H - 40 } : { x: W - 32, y: 40 });
+  const potPt: Pt = { x: 32, y: 44 };
 
   const finished = game.phase === 'finished' && !!game.result;
   const last = game.lastTrick;
   const myTurn = game.phase === 'playing' && game.turn === seat;
+  const iAmBidder = game.bidder === seat;
+  const bidOf = (s: Seat) => game.bids.find((b) => b.seat === s)?.bid;
 
   const seatLabel = (side: Side) => {
     const s = seatAt(side);
-    const tempCount = shownPiles?.[0][s] ?? null;
+    const b = bidOf(s);
+    const active = game.turn === s && game.phase !== 'finished';
     return (
       <View style={[styles.seatLabel, styles[`label_${side}`]]} pointerEvents="none">
         <View style={styles.nameRow}>
-          {game.phase === 'playing' && game.turn === s && <TurnPulse />}
-          <Text style={[styles.seatName, teamOf(s) === myTeam && styles.allyName, game.turn === s && game.phase === 'playing' && styles.activeSeat]}>
-            {nameOf(s)}{s === seat ? ' (you)' : ''}{s === game.chooser ? ' ★' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
+          {active && <TurnPulse />}
+          <Text style={[styles.seatName, teamOf(s) === myTeam && styles.allyName, active && styles.activeSeat]}>
+            {nameOf(s)}{s === seat ? ' (you)' : ''}{s === game.bidder ? ' ★' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
           </Text>
         </View>
-        <Text style={styles.small}>{game.handCounts[s]} in hand</Text>
-        {tempCount !== null && <PileStack count={tempCount} w={22} h={32} reveal={finished} />}
+        {game.phase === 'bidding' && b !== undefined ? (
+          <PopIn key={`bid-${s}-${b}`} style={styles.bidBubble}>
+            <Text style={styles.bidBubbleText}>{b === 'pass' ? 'Pass' : `Bid ${b}`}</Text>
+          </PopIn>
+        ) : (
+          <Text style={styles.small}>
+            {game.handCounts[s]} in hand{s === game.bidder && game.hasHiddenCard ? ' · 🂠 rang' : ''}
+          </Text>
+        )}
       </View>
     );
   };
 
+  const bidTeam = game.bidder !== null ? teamOf(game.bidder) : null;
+  const target = (team: number) => (bidTeam === null ? '' : team === bidTeam ? ` / ${game.bid}` : '');
+
   let status: string;
-  if (game.phase === 'choosing') {
-    status = game.chooser === seat ? 'You are the Rang chooser. Pick Rang from your 5 cards.' : `${nameOf(game.chooser)} is choosing Rang…`;
+  if (game.phase === 'bidding') {
+    status = game.turn === seat ? `Your bid — you see 5 cards. Bid ${game.minBid}–13 for your team, or pass.` : `${nameOf(game.turn)} is bidding…`;
+  } else if (game.phase === 'choosing') {
+    status = iAmBidder ? `You won the bid (${game.bid}). Tap a card to hide it face down — its suit is the rang.` : `${nameOf(game.bidder!)} is hiding the rang…`;
   } else if (finished) {
     status = 'Game over';
+  } else if (myTurn && iAmBidder && !game.revealed && game.hand.length === 0) {
+    status = 'Only your hidden card is left — reveal the rang.';
   } else if (myTurn) {
-    status = game.trick.length ? 'Your turn — follow suit; if you have none, play anything.' : 'Your turn — lead any card.';
+    status = game.trick.length
+      ? game.canReveal && !iAmBidder ? "You can't follow suit — play any card, or reveal the rang." : 'Your turn — follow suit if you can.'
+      : 'Your turn — lead any card.';
   } else {
     status = `Waiting for ${nameOf(game.turn)}…`;
   }
-  if (collecting && last && !finished) status = `${nameOf(last.winner)} won the round. ${status}`;
+  if (collecting && last && !finished) status = `${nameOf(last.winner)} won the trick. ${status}`;
+
+  const potShown = shownPiles?.[1] ?? 0;
 
   return (
     <View style={styles.flex}>
       {header}
       <View style={styles.teams}>
-        <Text style={[styles.teamText, styles.allyName]}>You & {nameOf(seat + 2)}</Text>
+        <Text style={[styles.teamText, styles.allyName]}>You & {nameOf(seat + 2)}{bidTeam === myTeam ? ' (bidding)' : ''}</Text>
         <Text style={styles.teamText}>vs</Text>
-        <Text style={styles.teamText}>{nameOf((seat + 1) % 4)} & {nameOf((seat + 3) % 4)}</Text>
+        <Text style={styles.teamText}>{nameOf((seat + 1) % 4)} & {nameOf((seat + 3) % 4)}{bidTeam !== null && bidTeam !== myTeam ? ' (bidding)' : ''}</Text>
       </View>
 
       <View style={styles.table} onLayout={onLayout}>
@@ -601,24 +617,30 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
             {SIDES.map((side) => <React.Fragment key={side}>{seatLabel(side)}</React.Fragment>)}
 
             <View style={[styles.teamPile, { left: 6, bottom: 6 }]} pointerEvents="none">
-              <PileStack count={shownPiles?.[1][myTeam] ?? null} w={34} h={48} label="Our pile" reveal={finished} />
+              <PileStack count={(shownPiles?.[0][myTeam] ?? 0) * 4} w={34} h={48} label={`Us · ${shownPiles?.[0][myTeam] ?? 0}${target(myTeam)}`} />
             </View>
             <View style={[styles.teamPile, { right: 6, top: 6 }]} pointerEvents="none">
-              <PileStack count={shownPiles?.[1][1 - myTeam] ?? null} w={34} h={48} label="Their pile" reveal={finished} />
+              <PileStack count={(shownPiles?.[0][1 - myTeam] ?? 0) * 4} w={34} h={48} label={`Them · ${shownPiles?.[0][1 - myTeam] ?? 0}${target(1 - myTeam)}`} />
             </View>
+            {game.revealed && (
+              <View style={[styles.teamPile, { left: 6, top: 6 }]} pointerEvents="none">
+                <PileStack count={potShown * 4} w={30} h={42} label={`Middle · ${potShown}`} />
+              </View>
+            )}
 
-            {game.phase === 'choosing' && (
+            {game.phase === 'choosing' && game.bidder !== null && (
               <ChoosingAnim
-                key={`choose-${game.chooser}`}
-                at={slot[sideOf(game.chooser)]}
+                key={`choose-${game.bidder}`}
+                at={slot[sideOf(game.bidder)]}
                 center={{ x: cx, y: cy }}
-                label={game.chooser === seat ? 'Pick Rang below' : `${nameOf(game.chooser)} is choosing Rang…`}
+                label={iAmBidder ? 'Hide a card below' : `${nameOf(game.bidder)} is hiding the rang…`}
               />
             )}
-            {game.phase === 'playing' && game.rang && game.tricksPlayed === 0 && game.trick.length === 0 && (
-              <PopIn key={`reveal-${game.rang}-${game.chooser}`} fadeAfter={1600} style={[styles.reveal, { left: cx - 70, top: cy - 70 }]}>
-                <Text style={[styles.revealSuit, (game.rang === 'hearts' || game.rang === 'diamonds') && styles.red]}>{SUIT_SYMBOL[game.rang]}</Text>
+            {game.revealed && game.rang && game.revealedAt === game.tricksPlayed && (
+              <PopIn key={`reveal-${game.revealedAt}`} fadeAfter={1800} style={[styles.reveal, { left: cx - 70, top: cy - 70 }]}>
+                <Text style={[styles.revealSuit, isRed(game.rang) && styles.red]}>{SUIT_SYMBOL[game.rang]}</Text>
                 <Text style={styles.revealText}>RANG</Text>
+                {game.revealedBy !== null && <Text style={styles.revealBy}>by {nameOf(game.revealedBy)}</Text>}
               </PopIn>
             )}
 
@@ -630,7 +652,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
               <>
                 {last.plays.map(({ seat: s, card }, i) => {
                   const side = sideOf(s);
-                  const dest = last.banked !== null ? teamPilePt(last.banked) : tempPilePt[sideOf(last.winner)];
+                  const dest = last.to === 'pot' && !last.collected ? potPt : teamPilePt(teamOf(last.winner));
                   return (
                     <MovingCard
                       key={`${game.tricksPlayed}-${card.id}`}
@@ -644,36 +666,23 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
                     />
                   );
                 })}
-                {last.passedFrom != null && last.passedFrom !== last.winner &&
-                  /* The previous streak player's temporary pile slides to the new winner. */
-                  [0, 1, 2].map((i) => (
-                    <MovingCard
-                      key={`${game.tricksPlayed}-pass-${i}`}
-                      card={null}
-                      from={topLeft(tempPilePt[sideOf(last.passedFrom as Seat)])}
-                      to={topLeft(tempPilePt[sideOf(last.passedFrom as Seat)])}
-                      hold={HOLD_MS - 300 + i * 70}
-                      dest={topLeft(tempPilePt[sideOf(last.winner)])}
-                      tilt={i * 6 - 6}
-                    />
-                  ))}
-                {last.banked !== null && (
+                {last.collected && (
                   <>
-                    {/* The earlier round of the pair leaves the winner's temporary pile. */}
+                    {/* The middle pile slides to the team that won two in a row. */}
                     {[0, 1, 2, 3].map((i) => (
                       <MovingCard
-                        key={`${game.tricksPlayed}-back-${i}`}
+                        key={`${game.tricksPlayed}-pot-${i}`}
                         card={null}
-                        from={topLeft(tempPilePt[sideOf(last.winner)])}
-                        to={topLeft(tempPilePt[sideOf(last.winner)])}
-                        hold={HOLD_MS + 250 + i * 60}
-                        dest={topLeft(teamPilePt(last.banked as number))}
+                        from={topLeft(potPt)}
+                        to={topLeft(potPt)}
+                        hold={HOLD_MS + 150 + i * 70}
+                        dest={topLeft(teamPilePt(last.collected!.team))}
                         tilt={i * 5 - 8}
                       />
                     ))}
-                    <PopIn key={`bank-${game.tricksPlayed}`} delay={HOLD_MS} fadeAfter={1400} style={styles.bankToast}>
+                    <PopIn key={`collect-${game.tricksPlayed}`} delay={HOLD_MS} fadeAfter={1600} style={styles.bankToast}>
                       <Text style={styles.bankText}>
-                        ✨ {nameOf(last.winner)} won twice in a row — pair to {last.banked === myTeam ? 'our' : 'their'} pile!
+                        ✨ {nameOf(last.winner)} won twice in a row — {last.collected.tricks} trick{last.collected.tricks === 1 ? '' : 's'} to {last.collected.team === myTeam ? 'us' : 'them'}!
                       </Text>
                     </PopIn>
                   </>
@@ -685,12 +694,13 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
 
         {finished && game.result && (
           <PopIn delay={HOLD_MS + FLY_MS} style={styles.resultCard}>
-            <Text style={styles.resultTitle}>
-              {game.result.winner === 'draw' ? '🤝 Draw' : game.result.winner === myTeam ? '🏆 Your team wins!' : 'Opponents win'}
+            <Text style={styles.resultTitle}>{game.result.winner === myTeam ? '🏆 Your team wins!' : 'Opponents win'}</Text>
+            <Text style={styles.resultLine}>
+              {nameOf(game.result.bidder)} bid {game.result.bid} — {game.result.tricks[game.result.biddingTeam] >= game.result.bid ? 'made it' : 'fell short'}
             </Text>
-            <Text style={styles.resultLine}>Our pile: {game.result.permanentCounts[myTeam]} cards</Text>
-            <Text style={styles.resultLine}>Their pile: {game.result.permanentCounts[1 - myTeam]} cards</Text>
-            <Text style={styles.resultNote}>Temporary piles are discarded.</Text>
+            <Text style={styles.resultLine}>Our tricks: {game.result.tricks[myTeam]}</Text>
+            <Text style={styles.resultLine}>Their tricks: {game.result.tricks[1 - myTeam]}</Text>
+            {game.result.uncollected > 0 && <Text style={styles.resultNote}>{game.result.uncollected} trick(s) left uncollected in the middle.</Text>}
             <Pressable style={[styles.button, styles.smallButton]} onPress={() => emit('playAgain', {})}>
               <Text style={styles.buttonText}>Play again</Text>
             </Pressable>
@@ -704,30 +714,53 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
       </View>
       {message && <ShakeText key={message} text={message} />}
 
-      {game.phase === 'choosing' && game.chooser === seat && (
-        <View style={styles.suitRow}>
-          {SUITS.map((s, i) => (
-            <PopIn key={s} delay={i * 90}>
-              <Pressable style={styles.suitButton} onPress={() => emit('chooseRang', { suit: s })} accessibilityLabel={`Choose ${s} as Rang`}>
-                <Image source={imageFor(makeCard(10, s))} style={styles.suitCard} resizeMode="contain" />
-                <Text style={styles.suitName}>{s}</Text>
+      {game.phase === 'bidding' && game.turn === seat && (
+        <View style={styles.bidRow}>
+          <Pressable style={[styles.bidButton, styles.passButton]} onPress={() => emit('bid', { bid: 'pass' })}>
+            <Text style={styles.bidText}>Pass</Text>
+          </Pressable>
+          {[8, 9, 10, 11, 12, 13].filter((n) => n >= game.minBid).map((n, i) => (
+            <PopIn key={n} delay={i * 50}>
+              <Pressable style={styles.bidButton} onPress={() => emit('bid', { bid: n })} accessibilityLabel={`Bid ${n}`}>
+                <Text style={styles.bidText}>{n}</Text>
               </Pressable>
             </PopIn>
           ))}
         </View>
       )}
 
+      {(game.canReveal || game.hiddenCard) && game.phase === 'playing' && (
+        <View style={styles.revealRow}>
+          {game.hiddenCard && (
+            <View style={styles.hiddenWrap}>
+              <Image source={imageFor(game.hiddenCard)} style={styles.hiddenCard} resizeMode="contain" />
+              <Text style={styles.small}>Your hidden rang</Text>
+            </View>
+          )}
+          {game.canReveal && (
+            <PopIn>
+              <Pressable style={[styles.button, styles.revealButton]} onPress={() => emit('reveal', {})}>
+                <Text style={styles.buttonText}>Reveal rang</Text>
+              </Pressable>
+            </PopIn>
+          )}
+        </View>
+      )}
+
       <ScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand}>
-        {sortedHand.map((card, i) => (
-          <HandCard
-            key={card.id}
-            card={card}
-            index={i}
-            myTurn={myTurn}
-            legal={game.legalCardIds.includes(card.id)}
-            onPress={() => emit('playCard', { cardId: card.id })}
-          />
-        ))}
+        {sortedHand.map((card, i) => {
+          const hiding = game.phase === 'choosing' && iAmBidder;
+          return (
+            <HandCard
+              key={card.id}
+              card={card}
+              index={i}
+              myTurn={myTurn || hiding}
+              legal={hiding || game.legalCardIds.includes(card.id)}
+              onPress={() => emit(hiding ? 'chooseRang' : 'playCard', { cardId: card.id })}
+            />
+          );
+        })}
       </ScrollView>
     </View>
   );
@@ -839,4 +872,15 @@ const styles = StyleSheet.create({
   statusRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' },
   countdown: { color: '#ffe48a', fontWeight: '700' },
   countdownLow: { color: '#ff8a7a' },
+  revealBy: { color: '#7a1016', fontSize: 11, fontWeight: '700' },
+  bidBubble: { backgroundColor: '#f3e9dc', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, marginTop: 2, borderWidth: 1, borderColor: '#d4af37' },
+  bidBubbleText: { color: '#7a1016', fontWeight: '900', fontSize: 12 },
+  bidRow: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', gap: 8, padding: 6 },
+  bidButton: { minWidth: 44, paddingVertical: 10, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#c4161f', borderWidth: 1.5, borderColor: '#ffd98a', alignItems: 'center' },
+  passButton: { backgroundColor: 'rgba(0,0,0,0.5)', borderColor: '#d4af37' },
+  bidText: { color: '#f3e9dc', fontWeight: '900', fontSize: 16 },
+  revealRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 14, paddingTop: 4 },
+  revealButton: { paddingVertical: 10, paddingHorizontal: 18 },
+  hiddenWrap: { alignItems: 'center' },
+  hiddenCard: { width: 40, height: 58, borderRadius: 4, backgroundColor: '#fff', borderWidth: 2, borderColor: '#d4af37' },
 });

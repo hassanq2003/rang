@@ -12,27 +12,31 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 
 **Teams.** 4 players sit around the table. Players opposite each other are partners (seats 1 & 3 vs 2 & 4). Play goes clockwise.
 
-**Dealing and choosing Rang.**
-1. One player is picked at random as the **Rang chooser** and gets 5 cards first.
-2. Looking at those 5 cards, the chooser picks the **Rang** (trump) suit by tapping one of the four 10s.
-3. The rest of the deck is dealt so everyone has 13 cards.
+**Dealing and bidding.**
+1. The dealer gives each player **5 cards**.
+2. Looking only at those 5, each player (clockwise from the dealer's left) **passes** or **bids 8–13** tricks for their team; each bid must beat the last. Everyone bids once.
+3. The highest bidder is the **bidder** (bidding team vs defending team). If all four pass, the first player becomes the bidder with **8**.
 
-**Card ranking.** A K Q J 10 9 8 7 6 5 4 3 2. Any Rang card beats every non-Rang card.
+**Choosing the rang.** The bidder taps one of their cards to place it **face down**; its suit is the **rang** (trump). Nobody else knows it, not even the partner. The rest of the deck is dealt so everyone holds 13. The rang can't be changed.
 
-**Playing a round.**
-- The Rang chooser leads the first round; the winner of each round leads the next. The leader may lead any card.
-- You **must follow the led suit** if you have it. (If Rang was led, that means you must play Rang if you have it.)
-- If you have **none** of the led suit, you may play **any card** — Rang to try to win, or anything else.
-- **Winner:** the highest Rang card if any Rang was played; otherwise the highest card of the led suit. Other suits can never win.
+**Card ranking.** A K Q J 10 9 8 7 6 5 4 3 2.
 
-**Scoring — temporary and permanent piles.**
-- The round's cards go to the winner's **temporary pile**.
-- If a **different player** (even a teammate) wins the next round, the previous player's whole temporary pile **passes** to the new winner.
-- When the **same player wins two rounds in a row**, their whole temporary pile plus that round go to their team's **permanent pile**. Then the count starts again (wins 3 and 4 make the next pair, and so on).
-- At the end (13 rounds), only **permanent piles** count; leftover temporary cards are discarded. The team with more permanent cards wins; equal counts are a **draw**.
-- Each team sees only its **own** piles (as face-down stacks, no numbers) until the game ends.
+**Playing a trick.**
+- The bidder leads first; the winner of each trick leads the next. You **must follow the led suit** if you can; otherwise play any card.
+- **While the rang is hidden** the highest card of the led suit wins — other suits never win.
 
-**Other features:** 30-second turn timer (the server auto-plays a legal card), Restart (two-tap confirm), Play again (Rang chooser rotates), bots fill empty seats, and a bot plays for anyone who leaves until they rejoin with the same name.
+**Revealing the rang.**
+- The **bidder** can reveal at any time. **Any player who can't follow the led suit** can reveal on their turn. (A bidder down to only the hidden card must reveal.)
+- After the reveal the hidden card goes back to the bidder's hand and **every rang card beats every other suit** (even the 2 beats an Ace); the highest rang wins.
+
+**Collecting tricks.**
+- **Before the reveal** each trick goes straight to the winning team.
+- **After the reveal** won tricks pile up in the **middle**. They are collected only when the **same player wins two tricks in a row** — that player's team takes every trick in the middle. Tricks left in the middle at the end count for nobody.
+
+**Winning.** The bidding team wins if its tricks are **at least its bid**; otherwise the defenders win.
+
+**Tips.** Bid 8 only with two high cards in one suit; defenders should force a reveal; count the trumps played.
+**Other features:** 30-second turn timer (the server auto-plays a legal card), Restart (two-tap confirm), Play again (the deal rotates), bots fill empty seats, and a bot plays for anyone who leaves until they rejoin with the same name.
 
 ---
 
@@ -51,7 +55,7 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 ```
 
 - **One rules engine** (`src/game/rang.ts`) is shared by the server, the offline AI mode and the unit tests.
-- **The server is the only judge.** The client only sends intentions (`playCard`, `chooseRang`); the server checks them and sends each player a filtered **view** (`viewFor`) with only their own hand and their own team's piles, so a modified app cannot cheat or peek.
+- **The server is the only judge.** The client only sends intentions (`bid`, `chooseRang`, `reveal`, `playCard`); the server checks them and sends each player a filtered **view** (`viewFor`) with only their own hand, and the rang only if they are the bidder or it has been revealed, so a modified app cannot cheat or peek.
 - **State is immutable:** every move returns a new `GameState` (`Result<GameState>` = ok or an error message), which makes reset/replay and testing simple.
 
 ---
@@ -66,8 +70,8 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 | `eas.json` | EAS Build profiles; `preview` builds an **APK**. Sets server URL and Firebase config env vars. |
 | `package.json` | Dependencies and scripts: `test`, `server`, `web`, … |
 | `cards.ts` | Typed list of card images with static `require()` (Metro needs static asset paths). |
-| `src/game/rang.ts` | **Rules engine** — deck, shuffle, dealing, `chooseRang`, `validatePlay`, `trickWinner`, `recordTrickWin` (piles/streaks), `computeResult`, bots, `viewFor`. No UI code. |
-| `src/game/rang.test.ts` | 26 unit tests (`npm test`, Node's built-in test runner). |
+| `src/game/rang.ts` | **Rules engine** — deck, shuffle, dealing, `placeBid`, `chooseRang` (hide a card), `reveal`/`canReveal`, `validatePlay`, `trickWinner`, `playCard` (team tricks / middle pile / streaks), `computeResult`, bots (`botStep`), `viewFor`. No UI code. |
+| `src/game/rang.test.ts` | 17 unit tests (`npm test`, Node's built-in test runner). |
 | `src/game/useLocalGame.ts` | Offline vs-AI mode: runs the rules engine on the phone and drives the bots with timers. |
 | `src/game/sounds.ts` | Sound effects (`expo-audio`) triggered by game-state changes. |
 | `src/game/history.ts` | Builds a result record, saves it to Firestore, live-loads history. |
@@ -96,23 +100,25 @@ if (hasLed && card.suit !== ledSuit) return fail('You must follow suit…');
 return ok(true);                                    // void: any card
 ```
 
-**Who wins a round — `cardStrength` / `trickWinner`**: Rang = 200 + rank, led suit = 100 + rank, anything else = 0; the highest strength wins.
+**Who wins a trick — `cardStrength` / `trickWinner`**: rang = 200 + rank (only once revealed — before that `rang` is passed as `null`), led suit = 100 + rank, anything else = 0; the highest strength wins.
 
-**Piles — `recordTrickWin`**: if the winner changed, move the old streak player's temporary pile to the winner; on every 2nd consecutive win, move the winner's whole temporary pile plus this trick to the team's permanent pile.
+**Collecting — `playCard`**: before the reveal, `teamTricks[team] += 1`. After it, `pot += 1` and the winner's streak grows (or restarts at 1 for a new winner); on every 2nd consecutive win the whole `pot` moves to that team.
 
-**Hidden information — `viewFor`**: builds what one seat may see (own hand, legal card ids, hand counts, own team's pile counts; opponents' counts are `null` until the game ends).
+**Bidding — `placeBid`**: one round of 4 bids, each 8–13 and higher than the last, or pass; all-pass → first player bids 8.
+
+**Hidden information — `viewFor`**: builds what one seat may see (own hand, legal card ids, hand counts, bids, trick counts, the rang only for the bidder until revealed, and `canReveal`).
 
 **Server loop — `apply` + `schedule` (`server/index.ts`)**: apply a move with the rules engine → if invalid, emit `rejected` with the reason; if valid, save state, arm the next timer (human 30 s, bot/away 0.8 s), and broadcast each player's view.
 
-**Animations — `MovingCard` (`RangScreen.tsx`)**: `Animated.ValueXY` springs a card from the player's side to the centre; after the round, cards wait, then fly to the winner's pile or the team pile. Pile stacks update only after the cards land (`useDelayed`).
+**Animations — `MovingCard` (`RangScreen.tsx`)**: `Animated.ValueXY` springs a card from the player's side to the centre; after the round, cards wait, then fly to the winning team's pile, or to the middle pile after the reveal; a second win in a row sweeps the middle pile to the team. Pile stacks update only after the cards land (`useDelayed`).
 
-**History — `Game` effect + `saveGame`**: when this client sees the phase change to `finished`, it writes `{outcome, ourScore, theirScore, mode, rang, partner, opponents, playedAt}` to `users/{uid}/games`.
+**History — `Game` effect + `saveGame`**: when this client sees the phase change to `finished`, it writes `{outcome, ourScore, theirScore (tricks), bid, weBid, mode, rang, partner, opponents, playedAt}` to `users/{uid}/games`.
 
 ---
 
 ## 5. Error handling & edge cases
 
-- Illegal moves (wrong turn, not following suit, card not in hand, choosing Rang when not the chooser, game over) are rejected with a clear message; the message shakes and an error sound plays.
+- Illegal moves (wrong turn, not following suit, card not in hand, bidding too low or out of turn, hiding the rang when not the bidder, revealing when you can follow suit, game over) are rejected with a clear message; the message shakes and an error sound plays.
 - Server unreachable → retry with a message; connection lost mid-game → "reconnecting" banner and automatic rejoin of the same seat.
 - Duplicate name in a room, room full, invalid room number, not enough players → rejected with reasons.
 - A player leaves → a bot plays for them until they rejoin; empty rooms are cleaned up after 2 minutes.
@@ -127,7 +133,7 @@ return ok(true);                                    // void: any card
 ```bash
 npm install                 # app dependencies
 npx expo start              # run the app (Expo Go / web)
-npm test                    # 26 rules unit tests
+npm test                    # 17 rules unit tests
 npm run server              # local game server on :3000 (Local room mode)
 npx tsc --noEmit            # type check
 npx expo lint               # lint
@@ -144,4 +150,5 @@ npx eas-cli@latest build -p android --profile preview   # build APK
 - **Why `require()` for card images?** Metro bundles only statically referenced assets.
 - **How is state updated?** Pure functions return new state objects; React re-renders from the received view.
 - **How is history secured?** Firestore rules allow each user to read/create only `users/{their uid}/games`, and saved games can't be edited.
-- **What happens on a tie?** Equal permanent-pile counts → draw.
+- **Can there be a draw?** No — the bidding team either makes its bid or the defenders win.
+- **How is the rang kept secret online?** The server keeps it; `viewFor` sends `rang: null` to everyone but the bidder until it is revealed.

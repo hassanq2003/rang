@@ -13,6 +13,9 @@ export interface GameRecord {
   ourScore: number;
   theirScore: number;
   rang: Suit | null;
+  /** Tricks the bidder's team had to take, and whether it was our team. */
+  bid?: number;
+  weBid?: boolean;
   partner: string;
   opponents: string[];
   playedAt?: Timestamp | null;
@@ -22,14 +25,16 @@ export interface GameRecord {
 export function recordFrom(game: PlayerView, seat: Seat, names: string[], mode: GameMode, roomId: string): GameRecord | null {
   if (!game.result) return null;
   const myTeam = seat % 2;
-  const { winner, permanentCounts } = game.result;
+  const { winner, tricks, bid, biddingTeam } = game.result;
   return {
     mode,
     roomId,
-    outcome: winner === 'draw' ? 'draw' : winner === myTeam ? 'win' : 'loss',
-    ourScore: permanentCounts[myTeam],
-    theirScore: permanentCounts[1 - myTeam],
+    outcome: winner === myTeam ? 'win' : 'loss',
+    ourScore: tricks[myTeam],
+    theirScore: tricks[1 - myTeam],
     rang: game.rang,
+    bid,
+    weBid: biddingTeam === myTeam,
     partner: names[(seat + 2) % 4] ?? '',
     opponents: [names[(seat + 1) % 4] ?? '', names[(seat + 3) % 4] ?? ''],
   };

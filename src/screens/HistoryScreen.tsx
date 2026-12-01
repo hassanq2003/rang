@@ -72,7 +72,7 @@ function Row({ g }: { g: GameRecord }) {
           <Text style={styles.score}>{g.ourScore} – {g.theirScore}</Text>
         </View>
         <Text style={styles.meta}>
-          {MODE[g.mode] ?? g.mode}{g.mode !== 'ai' ? ` · Room ${g.roomId}` : ''}{g.rang ? ` · Rang ${SUIT[g.rang]}` : ''}
+          {MODE[g.mode] ?? g.mode}{g.mode !== 'ai' ? ` · Room ${g.roomId}` : ''}{g.rang ? ` · Rang ${SUIT[g.rang]}` : ''}{g.bid ? ` · ${g.weBid ? 'We' : 'They'} bid ${g.bid}` : ''}
         </Text>
         <Text style={styles.meta}>With {g.partner || '—'} vs {g.opponents.filter(Boolean).join(' & ') || '—'}</Text>
       </View>

@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
-  botCard,
-  botChooseRang,
+  botStep,
   chooseRang,
+  nextSeat,
+  placeBid,
   playCard,
+  reveal,
   startGame,
   viewFor,
+  type BidValue,
   type GameState,
   type Result,
   type Seat,
-  type Suit,
 } from './rang';
 
 const BOT_MS = 800;
@@ -32,24 +34,21 @@ export function useLocalGame(name: string) {
       return r.value;
     });
 
-  // Bots act when it's their turn.
+  // Bots act when it's their turn (bidding, hiding the rang, or playing).
   useEffect(() => {
-    if (game.phase === 'finished') return;
-    const actor = game.phase === 'choosing' ? game.chooser : game.turn;
-    if (actor === ME) return;
+    if (game.phase === 'finished' || game.turn === ME) return;
     const pause = game.trick.length === 0 && game.lastTrick ? AFTER_TRICK_MS : 0;
-    const t = setTimeout(() => {
-      if (game.phase === 'choosing') apply((g) => chooseRang(g, g.chooser, botChooseRang(g.hands[g.chooser])));
-      else apply((g) => playCard(g, g.turn, botCard(g, g.turn).id));
-    }, BOT_MS + pause);
+    const t = setTimeout(() => apply(botStep), BOT_MS + pause);
     return () => clearTimeout(t);
   }, [game]);
 
-  const emit = (event: string, payload: object) => {
-    const p = payload as { suit?: Suit; cardId?: string };
-    if (event === 'chooseRang') apply((g) => chooseRang(g, ME, p.suit as Suit));
+  const emit = (event: string, payload: object = {}) => {
+    const p = payload as { bid?: BidValue; cardId?: string };
+    if (event === 'bid') apply((g) => placeBid(g, ME, p.bid === 'pass' ? 'pass' : Number(p.bid)));
+    else if (event === 'chooseRang') apply((g) => chooseRang(g, ME, String(p.cardId)));
+    else if (event === 'reveal') apply((g) => reveal(g, ME));
     else if (event === 'playCard') apply((g) => playCard(g, ME, String(p.cardId)));
-    else if (event === 'playAgain' || event === 'restart') setGame((g) => startGame(Math.random, ((g.chooser + 1) % 4) as Seat));
+    else if (event === 'playAgain' || event === 'restart') setGame((g) => startGame(Math.random, nextSeat(g.dealer)));
   };
 
   const room = {
