@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   botStep,
   chooseRang,
@@ -13,19 +13,43 @@ import {
   type Result,
   type Seat,
 } from './rang';
+import { playThulla, startThulla, thullaBotStep, thullaViewFor, type ThullaState } from './thulla';
 
 const BOT_MS = 800;
 const AFTER_TRICK_MS = 1800;
 const ME: Seat = 0;
 
-/** Offline game against 3 bots, run entirely on the device. Mirrors the server's room payload. */
-export function useLocalGame(name: string) {
-  const [game, setGame] = useState<GameState>(() => startGame());
-  const [message, setMessage] = useState<string | null>(null);
+export type GameType = 'rang' | 'thulla';
+export interface Reaction {
+  id: string;
+  seat: number;
+  emoji: string;
+}
+type AnyGame = GameState | ThullaState;
 
-  const apply = (move: (g: GameState) => Result<GameState>) =>
+const fresh = (type: GameType, prev?: AnyGame): AnyGame =>
+  type === 'thulla' ? startThulla(Math.random, 4) : startGame(Math.random, prev && 'dealer' in prev ? nextSeat(prev.dealer) : undefined);
+
+/** Shows an emoji over a seat for a few seconds. */
+export function useReactions() {
+  const [reactions, setReactions] = useState<Reaction[]>([]);
+  const add = useCallback((r: Reaction) => {
+    setReactions((list) => [...list.slice(-6), r]);
+    setTimeout(() => setReactions((list) => list.filter((x) => x.id !== r.id)), 2600);
+  }, []);
+  return { reactions, add };
+}
+
+/** Offline game against 3 bots, run entirely on the device. Mirrors the server's room payload. */
+export function useLocalGame(name: string, gameType: GameType = 'rang') {
+  const [game, setGame] = useState<AnyGame>(() => fresh(gameType));
+  const [message, setMessage] = useState<string | null>(null);
+  const { reactions, add } = useReactions();
+  const seen = useRef(0);
+
+  const apply = <G extends AnyGame>(move: (g: G) => Result<G>) =>
     setGame((g) => {
-      const r = move(g);
+      const r = move(g as G);
       if (!r.ok) {
         setMessage(r.error);
         return g;
@@ -38,26 +62,48 @@ export function useLocalGame(name: string) {
   useEffect(() => {
     if (game.phase === 'finished' || game.turn === ME) return;
     const pause = game.trick.length === 0 && game.lastTrick ? AFTER_TRICK_MS : 0;
-    const t = setTimeout(() => apply(botStep), BOT_MS + pause);
+    const t = setTimeout(() => (gameType === 'thulla' ? apply(thullaBotStep) : apply(botStep)), BOT_MS + pause);
     return () => clearTimeout(t);
-  }, [game]);
+  }, [game, gameType]);
+
+  // Bots react to big moments with an emoji.
+  useEffect(() => {
+    if (game.tricksPlayed === seen.current) return;
+    seen.current = game.tricksPlayed;
+    const last = game.lastTrick;
+    if (!last) return;
+    const id = `bot-${game.tricksPlayed}`;
+    if ('outcome' in last && last.outcome === 'thulla') {
+      if (last.thullaBy !== null && last.thullaBy !== ME && Math.random() < 0.6) setTimeout(() => add({ id, seat: last.thullaBy!, emoji: '😂' }), 900);
+      else if (last.winner !== ME && Math.random() < 0.5) setTimeout(() => add({ id, seat: last.winner, emoji: '😭' }), 900);
+    } else if ('collected' in last && last.collected && last.winner !== ME && Math.random() < 0.6) {
+      setTimeout(() => add({ id, seat: last.winner, emoji: '😎' }), 900);
+    }
+  }, [game, add]);
 
   const emit = (event: string, payload: object = {}) => {
-    const p = payload as { bid?: BidValue; cardId?: string };
-    if (event === 'bid') apply((g) => placeBid(g, ME, p.bid === 'pass' ? 'pass' : Number(p.bid)));
-    else if (event === 'chooseRang') apply((g) => chooseRang(g, ME, String(p.cardId)));
-    else if (event === 'reveal') apply((g) => reveal(g, ME));
-    else if (event === 'playCard') apply((g) => playCard(g, ME, String(p.cardId)));
-    else if (event === 'playAgain' || event === 'restart') setGame((g) => startGame(Math.random, nextSeat(g.dealer)));
+    const p = payload as { bid?: BidValue; cardId?: string; emoji?: string };
+    if (event === 'emoji' && p.emoji) add({ id: `me-${Date.now()}`, seat: ME, emoji: p.emoji });
+    else if (event === 'playAgain' || event === 'restart') {
+      seen.current = 0;
+      setMessage(null);
+      setGame((g) => fresh(gameType, g));
+    } else if (gameType === 'thulla') {
+      if (event === 'playCard') apply<ThullaState>((g) => playThulla(g, ME, String(p.cardId)));
+    } else if (event === 'bid') apply<GameState>((g) => placeBid(g, ME, p.bid === 'pass' ? 'pass' : Number(p.bid)));
+    else if (event === 'chooseRang') apply<GameState>((g) => chooseRang(g, ME, String(p.cardId)));
+    else if (event === 'reveal') apply<GameState>((g) => reveal(g, ME));
+    else if (event === 'playCard') apply<GameState>((g) => playCard(g, ME, String(p.cardId)));
   };
 
   const room = {
     roomId: 'vs AI',
+    gameType,
     seat: ME,
-    players: [name || 'You', 'Bot West', 'Bot Partner', 'Bot East'].map((n, i) => ({ name: n, connected: true, bot: i > 0 })),
-    game: viewFor(game, ME),
+    players: [name || 'You', 'Bot West', gameType === 'thulla' ? 'Bot North' : 'Bot Partner', 'Bot East'].map((n, i) => ({ name: n, connected: true, bot: i > 0 })),
+    game: gameType === 'thulla' ? thullaViewFor(game as ThullaState, ME) : viewFor(game as GameState, ME),
     turnMsLeft: null,
     deadlineAt: null,
   };
-  return { room, message, emit };
+  return { room, message, emit, reactions };
 }

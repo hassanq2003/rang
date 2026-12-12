@@ -1,5 +1,6 @@
 import React from 'react';
-import { ActivityIndicator, FlatList, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useHistory, type GameRecord } from '../game/history';
 import { C, ThemedBackground, themed } from '../theme';
 
@@ -69,12 +70,12 @@ function Row({ g }: { g: GameRecord }) {
       <View style={styles.flex}>
         <View style={styles.rowTop}>
           <Text style={[styles.outcome, { color: o.color }]}>{o.label}</Text>
-          <Text style={styles.score}>{g.ourScore} – {g.theirScore}</Text>
+          <Text style={styles.score}>{g.game === 'thulla' ? `#${g.ourScore}/${g.theirScore}` : `${g.ourScore} – ${g.theirScore}`}</Text>
         </View>
         <Text style={styles.meta}>
-          {MODE[g.mode] ?? g.mode}{g.mode !== 'ai' ? ` · Room ${g.roomId}` : ''}{g.rang ? ` · Rang ${SUIT[g.rang]}` : ''}{g.bid ? ` · ${g.weBid ? 'We' : 'They'} bid ${g.bid}` : ''}
+          {g.game === 'thulla' ? '♠ Thulla · ' : ''}{MODE[g.mode] ?? g.mode}{g.mode !== 'ai' ? ` · Room ${g.roomId}` : ''}{g.rang ? ` · Rang ${SUIT[g.rang]}` : ''}{g.bid ? ` · ${g.weBid ? 'We' : 'They'} bid ${g.bid}` : ''}
         </Text>
-        <Text style={styles.meta}>With {g.partner || '—'} vs {g.opponents.filter(Boolean).join(' & ') || '—'}</Text>
+        <Text style={styles.meta}>{g.game === 'thulla' ? `vs ${g.opponents.filter(Boolean).join(', ')}` : `With ${g.partner || '—'} vs ${g.opponents.filter(Boolean).join(' & ') || '—'}`}</Text>
       </View>
       <Text style={styles.date}>{date ? `${date.toLocaleDateString()}\n${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'saving…'}</Text>
     </View>

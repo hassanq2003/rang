@@ -4,7 +4,7 @@
 
 # Rang
 
-**A real-time, 4-player trump card game for Android, iOS and the web.**
+**Two real-time, 4-player card games, Rang and Thulla, for Android, iOS and the web.**
 Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms, local Wi-Fi play and an offline AI mode.
 
 ![Expo](https://img.shields.io/badge/Expo-SDK%2058-000020?logo=expo&logoColor=white)
@@ -12,7 +12,7 @@ Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)
 ![Socket.io](https://img.shields.io/badge/Socket.io-4-010101?logo=socketdotio&logoColor=white)
 ![Firebase](https://img.shields.io/badge/Firebase-Auth%20%2B%20Firestore-FFCA28?logo=firebase&logoColor=black)
-![Tests](https://img.shields.io/badge/tests-17%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-28%20passing-2ea44f)
 
 [🎬 Gameplay video](submission/video/rang-gameplay.mp4) · [📖 Project guide](details.md) · [🖼️ All screenshots](submission/screenshots)
 
@@ -28,6 +28,9 @@ Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms
 | 📶 **Local room** | Play on the same Wi-Fi against a server running on your PC. |
 | 🤖 **Against AI** | Fully offline; you and a bot partner against two bots. |
 | 🃏 **Bidding Rang rules** | Bid 8–13 tricks, hide the rang face down, reveal it to trump, and win two tricks in a row to collect the middle pile. |
+| ♠ **Thulla mode** | Follow suit or throw a *thulla*: the highest card picks up the whole trick. Empty your hand first; the last player holding cards loses. |
+| 😂 **Emoji reactions** | Tap 😀 to send a reaction that floats over your seat for everyone. Bots react too. |
+| 🎤 **Voice chat** | Hold to talk in online and local rooms; the clip plays for the rest of the table. |
 | 🛡️ **Cheat-proof** | The server checks every move and sends each player only their own hand. |
 | 🔁 **Robust multiplayer** | Auto-reconnect; a bot plays for anyone who leaves until they rejoin. 30-second turn timer, restart, play again. |
 | 🔐 **Accounts & history** | Email sign-in with Firebase Auth; every finished game is saved to Firestore and shown with win stats. |
@@ -61,6 +64,14 @@ Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms
 5. **Reveal.** The bidder can reveal at any time; any player who can't follow suit can reveal on their turn. From then on **any rang beats any other suit** (even the 2 beats an Ace).
 6. **Collect.** Before the reveal each trick goes straight to the winning team. After it, tricks pile up in the **middle** and are taken only when the **same player wins two tricks in a row**.
 7. **Win.** The bidding team wins if it takes **at least its bid**; otherwise the defenders win.
+### ♠ Thulla
+
+1. Pick **♠ Thulla** on the home screen. 4 players, all 52 cards dealt, no teams and no trump.
+2. Whoever holds the **Ace of Spades** leads it. On that first trick nobody can thulla; players without spades just discard.
+3. **Follow the led suit** if you can. If everyone follows, the trick is discarded and the highest card leads next.
+4. If you can't follow, throw any card: a **THULLA**. The trick stops at once, and the player with the highest card of the led suit **picks up every card on the table** and leads next.
+5. Empty your hand and you're **safe**. The **last player still holding cards loses**.
+
 ## 🏗️ Architecture
 
 ```
@@ -89,7 +100,7 @@ npx expo start                  # press a (Android), i (iOS) or w (web)
 
 | Command | What it does |
 |---|---|
-| `npm test` | Runs 17 rules unit tests |
+| `npm test` | Runs 28 rules unit tests |
 | `npm run server` | Starts the game server on `:3000` (for **Local room**) |
 | `npx tsc --noEmit` | Type check |
 | `npx expo lint` | Lint |
@@ -102,6 +113,8 @@ App.tsx                       Root: ErrorBoundary → HomeScreen
 src/
   game/rang.ts                Rules engine: deal, bidding, hidden rang, reveal, tricks, bots, views
   game/rang.test.ts           Unit tests
+  game/thulla.ts              Thulla rules engine and bots (thulla.test.ts: tests)
+  game/voice.ts               Push-to-talk recording and playback
   game/useLocalGame.ts        Offline vs-AI game loop
   game/history.ts             Save and load game history (Firestore)
   game/sounds.ts              Sound effects

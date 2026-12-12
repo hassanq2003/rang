@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
   Image,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,17 +13,22 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { CARDS } from '../../cards';
 import { SUITS, rankLabel, teamOf, type Card, type PlayerView, type Seat, type Suit } from '../game/rang';
-import { useGameSounds } from '../game/sounds';
+import { playSound, useGameSounds } from '../game/sounds';
+import type { ThullaView } from '../game/thulla';
+import { useReactions, type GameType, type Reaction } from '../game/useLocalGame';
+import { usePushToTalk, useVoicePlayback, type TalkState, type VoiceClip } from '../game/voice';
 import { ThemedBackground, themed } from '../theme';
-import { recordFrom, saveGame, type GameMode } from '../game/history';
+import { recordFrom, recordThulla, saveGame, type GameMode } from '../game/history';
 
 interface RoomPayload {
   roomId: string;
+  gameType?: GameType;
   seat: Seat;
   players: { name: string; connected: boolean; bot: boolean }[];
-  game: PlayerView | null;
+  game: PlayerView | ThullaView | null;
   turnMsLeft: number | null;
   /** Local clock time when the current turn auto-plays (computed on receipt). */
   deadlineAt?: number | null;
@@ -51,7 +55,7 @@ export const ONLINE_SERVER_URL = DEFAULT_URL;
 export const LAN_SERVER_URL = Platform.OS === 'web' ? 'http://localhost:3000' : `http://${LOCAL_PC_IP}:3000`;
 
 /** Create/join a room on a server: online (hosted) or local (a PC on the same Wi-Fi). */
-export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultName = '', mode }: { initialUrl: string; editableUrl: boolean; title: string; onBack: () => void; defaultName?: string; mode: GameMode }) {
+export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultName = '', mode, gameType = 'rang' }: { initialUrl: string; editableUrl: boolean; title: string; onBack: () => void; defaultName?: string; mode: GameMode; gameType?: GameType }) {
   const [serverUrl, setServerUrl] = useState(initialUrl);
   const [roomId, setRoomId] = useState('');
   const [name, setName] = useState(defaultName);
@@ -62,6 +66,9 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
   const socketRef = useRef<Socket | null>(null);
   /** Room we are in, so an automatic reconnect rejoins the same seat. */
   const roomIdRef = useRef<string | null>(null);
+  const { reactions, add: addReaction } = useReactions();
+  const playback = useVoicePlayback();
+  const talk = usePushToTalk(useCallback((clip: { data: string; mime: string }) => void socketRef.current?.emit('voice', clip), []));
 
   useEffect(() => () => void socketRef.current?.disconnect(), []);
 
@@ -77,7 +84,7 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
       setOnline(true);
       setMessage(null);
       if (roomIdRef.current) s.emit('join', { roomId: roomIdRef.current, name });
-      else s.emit('create', { name });
+      else s.emit('create', { name, gameType });
     });
     s.on('disconnect', () => setOnline(false));
     s.on('connect_error', () => {
@@ -91,6 +98,8 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
     });
     s.on('rejected', ({ reason }: { reason: string }) => setMessage(reason));
     s.on('notice', ({ text }: { text: string }) => setMessage(text));
+    s.on('emoji', (r: Reaction) => addReaction(r));
+    s.on('voice', (clip: VoiceClip) => playback.play(clip));
   };
 
   const emit = (event: string, payload: object) => socketRef.current?.emit(event, payload);
@@ -141,7 +150,7 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
   return (
     <SafeAreaView style={styles.root}>
       {!online && <Text style={styles.offline}>Connection lost — reconnecting…</Text>}
-      <Game room={room} message={message} emit={emit} onLeave={leave} mode={mode} />
+      <Game room={room} message={message} emit={emit} onLeave={leave} mode={mode} reactions={reactions} voice={{ ...talk, speaking: playback.speaking }} />
     </SafeAreaView>
   );
 }
@@ -455,8 +464,295 @@ function Countdown({ at }: { at: number }) {
 
 type Emit = (event: string, payload: object) => void;
 
-export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload; message: string | null; emit: Emit; onLeave: () => void; mode: GameMode }) {
-  const { seat, players, game } = room;
+// ------------------------------------------------------- emojis and voice
+
+const EMOJIS = ['😂', '😎', '😡', '😭', '👏', '🔥', '🤔', '😱', '🙏', '👍', '🎉', '💩'];
+
+export interface VoiceControls {
+  state: TalkState;
+  start: () => void;
+  stop: () => void;
+  speaking: number | null;
+}
+
+interface GameProps {
+  room: RoomPayload;
+  message: string | null;
+  emit: Emit;
+  onLeave: () => void;
+  mode: GameMode;
+  reactions?: Reaction[];
+  voice?: VoiceControls;
+}
+
+const REACTION_AT: Record<Side, object> = {
+  bottom: { bottom: 44, left: 0, right: 0, alignItems: 'center' },
+  top: { top: 44, left: 0, right: 0, alignItems: 'center' },
+  left: { left: 10, top: '24%' },
+  right: { right: 10, top: '24%' },
+};
+
+/** An emoji that pops up over a seat, floats upward and fades. */
+function FloatEmoji({ emoji }: { emoji: string }) {
+  const [v] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    const a = Animated.timing(v, { toValue: 1, duration: 2400, easing: Easing.out(Easing.quad), useNativeDriver });
+    a.start();
+    return () => a.stop();
+  }, [v]);
+  return (
+    <Animated.Text
+      style={[
+        styles.floatEmoji,
+        {
+          opacity: v.interpolate({ inputRange: [0, 0.1, 0.75, 1], outputRange: [0, 1, 1, 0] }),
+          transform: [
+            { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [10, -46] }) },
+            { scale: v.interpolate({ inputRange: [0, 0.15, 0.3, 1], outputRange: [0.3, 1.5, 1.1, 1] }) },
+          ],
+        },
+      ]}
+    >
+      {emoji}
+    </Animated.Text>
+  );
+}
+
+/** Emoji reactions and the "speaking" badge, positioned at each player's seat. */
+function ReactionLayer({ reactions = [], speaking, sideOf }: { reactions?: Reaction[]; speaking: number | null; sideOf: (s: Seat) => Side }) {
+  return (
+    <>
+      {SIDES.map((side) => {
+        const here = reactions.filter((r) => sideOf(r.seat as Seat) === side);
+        const talking = speaking !== null && sideOf(speaking as Seat) === side;
+        if (!here.length && !talking) return null;
+        return (
+          <View key={side} pointerEvents="none" style={[styles.reactionSpot, REACTION_AT[side]]}>
+            {talking && <PopIn style={styles.speaking}><Text style={styles.speakingText}>🔊 talking</Text></PopIn>}
+            {here.map((r) => <FloatEmoji key={r.id} emoji={r.emoji} />)}
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
+/** Emoji picker plus the hold-to-talk mic (online and local rooms only). */
+function TableTools({ emit, voice }: { emit: Emit; voice?: VoiceControls }) {
+  const [open, setOpen] = useState(false);
+  const talkLabel = !voice ? '' : voice.state === 'recording' ? '🔴 Release to send' : voice.state === 'sending' ? 'Sending…' : voice.state === 'denied' ? '🎤 Mic blocked — tap to retry' : '🎤 Hold to talk';
+  return (
+    <View>
+      {open && (
+        <ScrollView horizontal contentContainerStyle={styles.emojiRow} keyboardShouldPersistTaps="handled">
+          {EMOJIS.map((e) => (
+            <Pressable key={e} style={styles.emojiButton} onPress={() => { emit('emoji', { emoji: e }); setOpen(false); }} accessibilityLabel={`Send ${e}`}>
+              <Text style={styles.emojiText}>{e}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+      <View style={styles.toolRow}>
+        <Pressable style={[styles.toolButton, open && styles.toolOn]} onPress={() => setOpen((o) => !o)} accessibilityLabel="Emoji reactions">
+          <Text style={styles.toolText}>{open ? '✕' : '😀'}</Text>
+        </Pressable>
+        {voice && (
+          <Pressable
+            style={[styles.toolButton, styles.talkButton, voice.state === 'recording' && styles.talkOn]}
+            onPressIn={voice.start}
+            onPressOut={voice.stop}
+            accessibilityLabel="Hold to talk"
+          >
+            <Text style={styles.toolText}>{talkLabel}</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+export function Game(props: GameProps) {
+  if (props.room.gameType === 'thulla' && props.room.game) return <ThullaGame {...props} game={props.room.game as ThullaView} />;
+  return <RangGame {...props} />;
+}
+
+// ------------------------------------------------------------------ thulla
+
+function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game }: GameProps & { game: ThullaView }) {
+  const { seat, players } = room;
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const onLayout = (e: LayoutChangeEvent) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height });
+  const nameOf = (s: number) => players[s]?.name ?? `Seat ${s + 1}`;
+  const sideOf = (s: Seat): Side => SIDES[(s - seat + 4) % 4];
+  const seatAt = (side: Side) => ((seat + SIDES.indexOf(side)) % 4) as Seat;
+  const sortedHand = useMemo(() => [...game.hand].sort((a, b) => SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit) || b.rank - a.rank), [game]);
+
+  const collecting = game.trick.length === 0 && !!game.lastTrick;
+  const countsKey = JSON.stringify([game.handCounts, game.discarded]);
+  const shown = JSON.parse(useDelayed(countsKey, collecting ? HOLD_MS + FLY_MS + 300 : 0)) as [number[], number];
+
+  // Sounds and history.
+  const prev = useRef<ThullaView | null>(null);
+  useEffect(() => {
+    const p = prev.current;
+    prev.current = game;
+    if (!p) return;
+    if (game.trick.length > p.trick.length) playSound('play');
+    if (game.tricksPlayed > p.tricksPlayed) {
+      playSound('play');
+      playSound(game.lastTrick?.outcome === 'thulla' ? 'bank' : 'collect', HOLD_MS);
+    }
+    if (game.phase === 'playing' && game.turn === seat && (p.turn !== seat || p.tricksPlayed !== game.tricksPlayed)) {
+      playSound('turn', game.trick.length === 0 && game.tricksPlayed > 0 ? HOLD_MS + 500 : 150);
+    }
+    if (game.phase === 'finished' && p.phase !== 'finished' && game.result) {
+      playSound(game.result.loser === seat ? 'lose' : 'win', HOLD_MS + 600);
+      const rec = recordThulla(game, seat, players.map((x) => x.name), mode, room.roomId);
+      if (rec) saveGame(rec).catch((e) => console.warn('History save failed', e));
+    }
+  }, [game, seat, players, mode, room.roomId]);
+  useEffect(() => {
+    if (message) playSound('error');
+  }, [message]);
+
+  const { w: W, h: H } = size;
+  const cx = W / 2;
+  const cy = H / 2;
+  const slot: Record<Side, Pt> = { bottom: { x: cx, y: cy + 52 }, top: { x: cx, y: cy - 52 }, left: { x: cx - 60, y: cy }, right: { x: cx + 60, y: cy } };
+  const entry: Record<Side, Pt> = { bottom: { x: cx, y: H + 60 }, top: { x: cx, y: -40 }, left: { x: -40, y: cy }, right: { x: W + 40, y: cy } };
+  const seatPt: Record<Side, Pt> = { bottom: { x: cx, y: H - 20 }, top: { x: cx, y: 24 }, left: { x: 30, y: cy - 40 }, right: { x: W - 30, y: cy - 40 } };
+  const discardPt: Pt = { x: 34, y: 46 };
+
+  const finished = game.phase === 'finished' && !!game.result;
+  const last = game.lastTrick;
+  const myTurn = game.phase === 'playing' && game.turn === seat;
+  const place = (s: number) => game.finishOrder.indexOf(s) + 1;
+
+  const seatLabel = (side: Side) => {
+    const s = seatAt(side);
+    const active = game.turn === s && game.phase === 'playing';
+    const safe = place(s) > 0;
+    return (
+      <View key={side} style={[styles.seatLabel, styles[`label_${side}`]]} pointerEvents="none">
+        <View style={styles.nameRow}>
+          {active && <TurnPulse />}
+          <Text style={[styles.seatName, s === seat && styles.allyName, active && styles.activeSeat]}>
+            {nameOf(s)}{s === seat ? ' (you)' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
+          </Text>
+        </View>
+        {safe ? (
+          <PopIn key={`safe-${s}`} style={styles.bidBubble}><Text style={styles.bidBubbleText}>✓ Safe #{place(s)}</Text></PopIn>
+        ) : (
+          <Text style={styles.small}>{shown[0][s]} card{shown[0][s] === 1 ? '' : 's'}</Text>
+        )}
+      </View>
+    );
+  };
+
+  let status: string;
+  if (finished) status = 'Game over';
+  else if (myTurn && game.firstTrick && game.trick.length === 0) status = 'You have the Ace of Spades — lead it to start.';
+  else if (myTurn && game.trick.length && !sortedHand.some((c) => c.suit === game.trick[0].card.suit))
+    status = game.firstTrick ? "No spades — discard any card (no thulla on the first trick)." : "You can't follow suit — throw any card for a THULLA!";
+  else if (myTurn) status = game.trick.length ? 'Your turn — follow suit.' : 'Your turn — lead any card.';
+  else status = place(seat) > 0 ? `You're safe! Waiting for ${nameOf(game.turn)}…` : `Waiting for ${nameOf(game.turn)}…`;
+  if (collecting && last && !finished) {
+    status = last.outcome === 'thulla'
+      ? `THULLA by ${nameOf(last.thullaBy!)}! ${nameOf(last.winner)} picks up ${last.plays.length} cards. ${status}`
+      : `Trick discarded — ${nameOf(last.winner)} was highest. ${status}`;
+  }
+
+  return (
+    <View style={styles.flex}>
+      <View style={styles.header}>
+        <Text style={styles.headerText}>Room {room.roomId}</Text>
+        <View style={styles.rangBadge}><Text style={styles.rangBadgeText}>♠ Thulla</Text></View>
+        <View style={styles.headerActions}>
+          <RestartButton onRestart={() => emit('restart', {})} />
+          <Pressable onPress={onLeave} hitSlop={8}><Text style={styles.leave}>Leave</Text></Pressable>
+        </View>
+      </View>
+      <View style={styles.teams}>
+        <Text style={styles.teamText}>Everyone for themselves · empty your hand · last one holding cards loses</Text>
+      </View>
+
+      <View style={styles.table} onLayout={onLayout}>
+        {W > 0 && (
+          <>
+            {SIDES.map(seatLabel)}
+            <View style={[styles.teamPile, { left: 6, top: 6 }]} pointerEvents="none">
+              <PileStack count={shown[1]} w={30} h={42} label={`Out · ${shown[1]}`} />
+            </View>
+
+            {game.trick.map(({ seat: s, card }) => (
+              <MovingCard key={card.id} card={card} from={topLeft(entry[sideOf(s as Seat)])} to={topLeft(slot[sideOf(s as Seat)])} tilt={TILT[sideOf(s as Seat)]} />
+            ))}
+
+            {collecting && last && (
+              <>
+                {last.plays.map(({ seat: s, card }, i) => {
+                  const side = sideOf(s as Seat);
+                  const dest = last.outcome === 'thulla' ? seatPt[sideOf(last.winner as Seat)] : discardPt;
+                  return (
+                    <MovingCard
+                      key={`${game.tricksPlayed}-${card.id}`}
+                      card={card}
+                      from={topLeft(i === last.plays.length - 1 ? entry[side] : slot[side])}
+                      to={topLeft(slot[side])}
+                      hold={HOLD_MS}
+                      dest={topLeft(dest)}
+                      tilt={TILT[side]}
+                      highlight={s === (last.outcome === 'thulla' ? last.thullaBy : last.winner)}
+                    />
+                  );
+                })}
+                {last.outcome === 'thulla' && (
+                  <PopIn key={`thulla-${game.tricksPlayed}`} delay={250} fadeAfter={1500} style={[styles.reveal, styles.thullaBurst, { left: cx - 70, top: cy - 70 }]}>
+                    <Text style={styles.thullaWord}>THULLA!</Text>
+                    <Text style={styles.revealBy}>{nameOf(last.winner)} picks up</Text>
+                  </PopIn>
+                )}
+              </>
+            )}
+            <ReactionLayer reactions={reactions} speaking={voice?.speaking ?? null} sideOf={sideOf} />
+          </>
+        )}
+
+        {finished && game.result && (
+          <PopIn delay={HOLD_MS + FLY_MS} style={styles.resultCard}>
+            <Text style={styles.resultTitle}>
+              {game.result.loser === seat ? '😵 You are the Thulla!' : game.result.finishOrder[0] === seat ? '🏆 First out — you win!' : `✓ You're safe (#${place(seat)})`}
+            </Text>
+            {game.result.finishOrder.map((s, i) => (
+              <Text key={s} style={styles.resultLine}>{i + 1}. {nameOf(s)}{s === seat ? ' (you)' : ''}</Text>
+            ))}
+            {game.result.loser !== null && <Text style={styles.resultLine}>😵 {nameOf(game.result.loser)} — Thulla</Text>}
+            <Pressable style={[styles.button, styles.smallButton]} onPress={() => emit('playAgain', {})}>
+              <Text style={styles.buttonText}>Play again</Text>
+            </Pressable>
+          </PopIn>
+        )}
+      </View>
+
+      <View style={styles.statusRow}>
+        <Text style={styles.status}>{status}</Text>
+        {room.deadlineAt && !finished && <Countdown key={room.deadlineAt} at={room.deadlineAt} />}
+      </View>
+      {message && <ShakeText key={message} text={message} />}
+      <TableTools emit={emit} voice={voice} />
+
+      <ScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand}>
+        {sortedHand.map((card, i) => (
+          <HandCard key={card.id} card={card} index={i} myTurn={myTurn} legal={game.legalCardIds.includes(card.id)} onPress={() => emit('playCard', { cardId: card.id })} />
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: GameProps) {
+  const { seat, players } = room;
+  const game = room.game as PlayerView | null;
   const [size, setSize] = useState({ w: 0, h: 0 });
   const onLayout = (e: LayoutChangeEvent) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height });
 
@@ -500,7 +796,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
       )}
       <View style={styles.headerActions}>
         {game && <RestartButton onRestart={() => emit('restart', {})} />}
-        <Pressable onPress={onLeave}><Text style={styles.leave}>Leave</Text></Pressable>
+        <Pressable onPress={onLeave} hitSlop={8}><Text style={styles.leave}>Leave</Text></Pressable>
       </View>
     </View>
   );
@@ -510,7 +806,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
       <ThemedBackground dim={0.75} blur={2}>
         {header}
         <View style={styles.center}>
-          <Text style={styles.small}>Room number — share it with friends</Text>
+          <Text style={styles.small}>{room.gameType === 'thulla' ? '♠ Thulla' : '♥ Rang'} · Room number — share it with friends</Text>
           <PopIn><Text style={styles.roomCode}>{room.roomId}</Text></PopIn>
           <Text style={styles.status}>Waiting for players ({players.length}/4)</Text>
           {players.map((p, i) => (
@@ -692,6 +988,7 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
           </>
         )}
 
+        {W > 0 && <ReactionLayer reactions={reactions} speaking={voice?.speaking ?? null} sideOf={sideOf} />}
         {finished && game.result && (
           <PopIn delay={HOLD_MS + FLY_MS} style={styles.resultCard}>
             <Text style={styles.resultTitle}>{game.result.winner === myTeam ? '🏆 Your team wins!' : 'Opponents win'}</Text>
@@ -746,6 +1043,8 @@ export function Game({ room, message, emit, onLeave, mode }: { room: RoomPayload
           )}
         </View>
       )}
+
+      <TableTools emit={emit} voice={voice} />
 
       <ScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand}>
         {sortedHand.map((card, i) => {
@@ -883,4 +1182,19 @@ const styles = StyleSheet.create({
   revealButton: { paddingVertical: 10, paddingHorizontal: 18 },
   hiddenWrap: { alignItems: 'center' },
   hiddenCard: { width: 40, height: 58, borderRadius: 4, backgroundColor: '#fff', borderWidth: 2, borderColor: '#d4af37' },
+  floatEmoji: { fontSize: 34, position: 'absolute' },
+  reactionSpot: { position: 'absolute', minWidth: 60, minHeight: 40, alignItems: 'center' },
+  speaking: { backgroundColor: 'rgba(10,46,24,0.92)', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: '#d4af37' },
+  speakingText: { color: '#ffe48a', fontWeight: '800', fontSize: 11 },
+  emojiRow: { paddingHorizontal: 8, gap: 6, paddingTop: 4 },
+  emojiButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#7a5a1c' },
+  emojiText: { fontSize: 24 },
+  toolRow: { flexDirection: 'row', justifyContent: 'center', gap: 10, paddingTop: 6 },
+  toolButton: { minWidth: 44, height: 40, borderRadius: 20, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.55)', borderWidth: 1.5, borderColor: '#d4af37' },
+  toolOn: { backgroundColor: '#7a1016' },
+  toolText: { color: '#f3e9dc', fontWeight: '800', fontSize: 15 },
+  talkButton: { paddingHorizontal: 18 },
+  talkOn: { backgroundColor: '#c4161f', borderColor: '#ffd98a' },
+  thullaBurst: { backgroundColor: '#c4161f', borderColor: '#ffd98a' },
+  thullaWord: { color: '#fff', fontWeight: '900', fontSize: 26, letterSpacing: 2 },
 });

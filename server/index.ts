@@ -1,4 +1,5 @@
-// Authoritative Rang server. Local: npm run server   Hosted: node server/index.ts (PORT from env)
+// Authoritative card-game server (Rang and Thulla).
+// Local: npm run server   Hosted: node server/index.ts (PORT from env)
 import { createServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import {
@@ -15,12 +16,18 @@ import {
   type Result,
   type Seat,
 } from '../src/game/rang.ts';
+import { playThulla, startThulla, thullaBotStep, thullaViewFor, type ThullaState } from '../src/game/thulla.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const TURN_MS = 30_000; // auto-play for a human who doesn't move in time
 const BOT_MS = 800;
 const AFTER_TRICK_MS = 1_800; // let clients finish the pickup animation
 const ROOM_GRACE_MS = 120_000; // keep a room with nobody online this long
+const MAX_VOICE_BYTES = 600_000; // ~20 s of compressed speech, base64
+const EMOJIS = new Set(['😂', '😎', '😡', '😭', '👏', '🔥', '🤔', '😱', '🙏', '👍', '🎉', '💩']);
+
+type GameType = 'rang' | 'thulla';
+type AnyGame = GameState | ThullaState;
 
 interface Player {
   name: string;
@@ -30,8 +37,9 @@ interface Player {
 
 interface Room {
   id: string;
+  type: GameType;
   players: Player[]; // index = seat
-  game: GameState | null;
+  game: AnyGame | null;
   timer: ReturnType<typeof setTimeout> | null;
   deadline: number | null;
 }
@@ -42,7 +50,7 @@ const http = createServer((_req, res) => {
   const commit = (process.env.RAILWAY_GIT_COMMIT_SHA ?? 'local').slice(0, 7);
   res.end(`Rang server OK - ${rooms.size} room(s) - build ${commit}`);
 });
-const io = new Server(http, { cors: { origin: '*' } });
+const io = new Server(http, { cors: { origin: '*' }, maxHttpBufferSize: 1_000_000 });
 
 const isOnline = (p: Player) => !!p.socketId && io.sockets.sockets.has(p.socketId);
 
@@ -51,20 +59,22 @@ function broadcast(room: Room) {
   const turnMsLeft = room.deadline ? Math.max(0, room.deadline - Date.now()) : null;
   room.players.forEach((p, seat) => {
     if (!p.socketId) return;
+    const g = room.game;
     io.to(p.socketId).emit('room', {
       roomId: room.id,
+      gameType: room.type,
       seat,
       players,
       turnMsLeft,
-      game: room.game ? viewFor(room.game, seat as Seat) : null,
+      game: !g ? null : room.type === 'thulla' ? thullaViewFor(g as ThullaState, seat) : viewFor(g as GameState, seat as Seat),
     });
   });
 }
 
 /** Applies a move, then broadcasts and arms the timer for whoever acts next. */
-function apply(room: Room, move: (g: GameState) => Result<GameState>): string | null {
+function apply<G extends AnyGame>(room: Room, move: (g: G) => Result<G>): string | null {
   if (!room.game) return 'The game has not started.';
-  const res = move(room.game);
+  const res = move(room.game as G);
   if (!res.ok) return res.error;
   room.game = res.value;
   schedule(room);
@@ -74,8 +84,9 @@ function apply(room: Room, move: (g: GameState) => Result<GameState>): string | 
 
 function autoMove(room: Room) {
   const g = room.game;
-  if (!g) return;
-  if (g.phase !== 'finished') apply(room, botStep);
+  if (!g || g.phase === 'finished') return;
+  if (room.type === 'thulla') apply(room, thullaBotStep);
+  else apply(room, botStep);
 }
 
 function schedule(room: Room) {
@@ -93,8 +104,11 @@ function schedule(room: Room) {
   room.timer = setTimeout(() => autoMove(room), ms);
 }
 
-function begin(room: Room, dealer?: Seat) {
-  room.game = startGame(Math.random, dealer);
+/** Starts a fresh game of the room's type. Rang's deal rotates clockwise. */
+function begin(room: Room) {
+  const prev = room.game;
+  if (room.type === 'thulla') room.game = startThulla(Math.random, 4);
+  else room.game = startGame(Math.random, prev && 'dealer' in prev ? nextSeat(prev.dealer) : undefined);
   schedule(room);
 }
 
@@ -116,14 +130,14 @@ io.on('connection', (socket: Socket) => {
   const reject = (reason: string) => socket.emit('rejected', { reason });
   const mySeat = () => (room ? (room.players.findIndex((p) => p.socketId === socket.id) as Seat | -1) : -1);
 
-  const enter = (roomId: string, rawName: unknown) => {
+  const enter = (roomId: string, rawName: unknown, type: GameType | null) => {
     const name = String(rawName ?? '').trim().slice(0, 20);
     if (!name) return reject('Enter a name.');
     if (room) return reject('You are already in a room.');
     if (!/^\d{1,8}$/.test(roomId)) return reject('Room number must be 1–8 digits.');
     let r = rooms.get(roomId);
     if (!r) {
-      rooms.set(roomId, (r = { id: roomId, players: [], game: null, timer: null, deadline: null }));
+      rooms.set(roomId, (r = { id: roomId, type: type ?? 'rang', players: [], game: null, timer: null, deadline: null }));
     }
     const existing = r.players.find((p) => !p.bot && p.name.toLowerCase() === name.toLowerCase());
     if (existing) {
@@ -140,8 +154,10 @@ io.on('connection', (socket: Socket) => {
     broadcast(r);
   };
 
-  socket.on('create', ({ name }: { name: string }) => enter(newRoomId(), name));
-  socket.on('join', ({ roomId, name }: { roomId: string; name: string }) => enter(String(roomId ?? '').trim(), name));
+  const gameType = (t: unknown): GameType => (t === 'thulla' ? 'thulla' : 'rang');
+  socket.on('create', ({ name, gameType: t }: { name: string; gameType?: GameType }) => enter(newRoomId(), name, gameType(t)));
+  socket.on('join', ({ roomId, name, gameType: t }: { roomId: string; name: string; gameType?: GameType }) =>
+    enter(String(roomId ?? '').trim(), name, t ? gameType(t) : null));
 
   socket.on('addBot', () => {
     if (!room || mySeat() === -1) return reject('Join a room first.');
@@ -155,7 +171,8 @@ io.on('connection', (socket: Socket) => {
 
   const act = (move: (g: GameState, seat: Seat) => Result<GameState>) => {
     if (!room) return reject('Join a room first.');
-    const err = apply(room, (g) => move(g, mySeat() as Seat));
+    if (room.type !== 'rang') return reject('That move is not part of Thulla.');
+    const err = apply<GameState>(room, (g) => move(g, mySeat() as Seat));
     if (err) reject(err);
   };
 
@@ -164,22 +181,40 @@ io.on('connection', (socket: Socket) => {
   socket.on('reveal', () => act(reveal));
 
   socket.on('playCard', ({ cardId }: { cardId: string }) => {
-    act((g, s) => playCard(g, s, String(cardId)));
+    if (!room) return reject('Join a room first.');
+    if (room.type === 'thulla') {
+      const err = apply<ThullaState>(room, (g) => playThulla(g, mySeat(), String(cardId)));
+      if (err) reject(err);
+    } else act((g, s) => playCard(g, s, String(cardId)));
   });
 
   socket.on('playAgain', () => {
     if (!room?.game || room.game.phase !== 'finished') return reject('The game is not over yet.');
-    begin(room, nextSeat(room.game.dealer)); // the deal rotates clockwise
+    begin(room);
     broadcast(room);
   });
 
   // Any seated player can restart the current game with a fresh deal.
   socket.on('restart', () => {
     if (!room?.game || mySeat() === -1) return reject('The game has not started.');
-    begin(room, nextSeat(room.game.dealer));
+    begin(room);
     broadcast(room);
     const who = room.players[mySeat()]?.name;
     io.to(room.id).emit('notice', { text: `${who} restarted the game.` });
+  });
+
+  // Quick emoji reactions shown above the sender's seat for everyone.
+  socket.on('emoji', ({ emoji }: { emoji: string }) => {
+    const seat = mySeat();
+    if (!room || seat === -1 || !EMOJIS.has(emoji)) return;
+    io.to(room.id).emit('emoji', { seat, emoji, id: `${Date.now()}-${seat}` });
+  });
+
+  // Push-to-talk: a short recorded clip relayed to the other players in the room.
+  socket.on('voice', ({ data, mime }: { data: string; mime: string }) => {
+    const seat = mySeat();
+    if (!room || seat === -1 || typeof data !== 'string' || data.length > MAX_VOICE_BYTES) return;
+    socket.to(room.id).emit('voice', { seat, data, mime: String(mime ?? 'audio/mp4').slice(0, 40), id: `${Date.now()}-${seat}` });
   });
 
   socket.on('disconnect', () => {
@@ -197,4 +232,4 @@ io.on('connection', (socket: Socket) => {
   });
 });
 
-http.listen(PORT, () => console.log(`Rang server listening on :${PORT}`));
+http.listen(PORT, () => console.log(`Card server listening on :${PORT}`));

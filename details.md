@@ -36,6 +36,12 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 **Winning.** The bidding team wins if its tricks are **at least its bid**; otherwise the defenders win.
 
 **Tips.** Bid 8 only with two high cards in one suit; defenders should force a reveal; count the trumps played.
+**Thulla mode (`src/game/thulla.ts`).** 4 players, no teams. All cards are dealt and the Ace of Spades leads (no thulla on that first trick). Follow suit; if everyone follows, the trick is discarded and the highest card leads. A player who can't follow throws any card, a **thulla**: the trick stops and the highest card of the led suit picks up all the cards and leads. Empty hands are safe; the last player holding cards loses. Each room has one game type, chosen when it is created.
+
+**Emojis and voice.** 😀 opens 12 reactions; the server relays `emoji` to the room and each one floats over the sender's seat. In online and local rooms, **Hold to talk** records a short mono AAC clip (`expo-audio` recorder, max 15 s). The server relays it as base64 (`voice`) to the other players, whose clips play one after another while a 🔊 badge marks the speaker.
+
+**Safe areas.** The app is wrapped in `SafeAreaProvider`, and every screen uses `SafeAreaView` from `react-native-safe-area-context`, so no button sits under the camera notch, the status bar or the gesture bar.
+
 **Other features:** 30-second turn timer (the server auto-plays a legal card), Restart (two-tap confirm), Play again (the deal rotates), bots fill empty seats, and a bot plays for anyone who leaves until they rejoin with the same name.
 
 ---
@@ -71,7 +77,7 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 | `package.json` | Dependencies and scripts: `test`, `server`, `web`, … |
 | `cards.ts` | Typed list of card images with static `require()` (Metro needs static asset paths). |
 | `src/game/rang.ts` | **Rules engine** — deck, shuffle, dealing, `placeBid`, `chooseRang` (hide a card), `reveal`/`canReveal`, `validatePlay`, `trickWinner`, `playCard` (team tricks / middle pile / streaks), `computeResult`, bots (`botStep`), `viewFor`. No UI code. |
-| `src/game/rang.test.ts` | 17 unit tests (`npm test`, Node's built-in test runner). |
+| `src/game/rang.test.ts` | 28 unit tests (`npm test`, Node's built-in test runner). |
 | `src/game/useLocalGame.ts` | Offline vs-AI mode: runs the rules engine on the phone and drives the bots with timers. |
 | `src/game/sounds.ts` | Sound effects (`expo-audio`) triggered by game-state changes. |
 | `src/game/history.ts` | Builds a result record, saves it to Firestore, live-loads history. |
@@ -133,7 +139,7 @@ return ok(true);                                    // void: any card
 ```bash
 npm install                 # app dependencies
 npx expo start              # run the app (Expo Go / web)
-npm test                    # 17 rules unit tests
+npm test                    # 28 rules unit tests
 npm run server              # local game server on :3000 (Local room mode)
 npx tsc --noEmit            # type check
 npx expo lint               # lint

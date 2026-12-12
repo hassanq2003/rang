@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import { addDoc, collection, limit, onSnapshot, orderBy, query, serverTimestamp, type Timestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import type { PlayerView, Seat, Suit } from './rang';
+import type { ThullaView } from './thulla';
 
 export type GameMode = 'online' | 'local' | 'ai';
 
 export interface GameRecord {
   id?: string;
+  /** Which card game; older records without it are Rang. For Thulla, ourScore = finishing place, theirScore = players. */
+  game?: 'rang' | 'thulla';
   mode: GameMode;
   roomId: string;
   outcome: 'win' | 'loss' | 'draw';
@@ -37,6 +40,24 @@ export function recordFrom(game: PlayerView, seat: Seat, names: string[], mode: 
     weBid: biddingTeam === myTeam,
     partner: names[(seat + 2) % 4] ?? '',
     opponents: [names[(seat + 1) % 4] ?? '', names[(seat + 3) % 4] ?? ''],
+  };
+}
+
+/** History record for a finished Thulla game: you lose only if you were left holding cards. */
+export function recordThulla(game: ThullaView, seat: number, names: string[], mode: GameMode, roomId: string): GameRecord | null {
+  if (!game.result) return null;
+  const { finishOrder, loser } = game.result;
+  const place = loser === seat ? names.length : finishOrder.indexOf(seat) + 1;
+  return {
+    game: 'thulla',
+    mode,
+    roomId,
+    outcome: loser === seat ? 'loss' : 'win',
+    ourScore: place,
+    theirScore: names.length,
+    rang: null,
+    partner: '',
+    opponents: names.filter((_, i) => i !== seat),
   };
 }
 
