@@ -25,31 +25,39 @@ Two teams, a bid, one hidden trump card and a 13-trick battle, with online rooms
 | | |
 |---|---|
 | 🌐 **Online rooms** | Create a room, share its 4-digit code, and play with friends anywhere through a hosted Socket.io server. |
-| 📶 **Local room** | Play on the same Wi-Fi against a server running on your PC. |
-| 🤖 **Against AI** | Fully offline; you and a bot partner against two bots. |
+| 📶 **Same Wi-Fi** | Rooms created on your Wi-Fi show up for everyone on it. Tap to join; no IP addresses or PC server needed. |
+| 🤖 **Against AI** | Fully offline, for both Rang and Thulla. |
+| 🧑‍🎤 **Profile pictures** | Pick one of 50 logo badges; it shows next to your name at every table and in room lists. |
 | 🃏 **Bidding Rang rules** | Bid 8–13 tricks, hide the rang face down, reveal it to trump, and win two tricks in a row to collect the middle pile. |
 | ♠ **Thulla mode** | Follow suit or throw a *thulla*: the highest card picks up the whole trick. Empty your hand first; the last player holding cards loses. |
 | 😂 **Emoji reactions** | Tap 😀 to send a reaction that floats over your seat for everyone. Bots react too. |
-| 🎤 **Voice chat** | Hold to talk in online and local rooms; the clip plays for the rest of the table. |
+| 🎤 **Voice chat** | Hold to talk in online and Wi-Fi rooms; the clip plays for the rest of the table. |
 | 🛡️ **Cheat-proof** | The server checks every move and sends each player only their own hand. |
 | 🔁 **Robust multiplayer** | Auto-reconnect; a bot plays for anyone who leaves until they rejoin. 30-second turn timer, restart, play again. |
 | 🔐 **Accounts & history** | Email sign-in with Firebase Auth; every finished game is saved to Firestore and shown with win stats. |
+| ✨ **Wow factor at 60 fps** | Reanimated 4 + Gesture Handler 3 on the UI thread: swipe a card up to throw it, staggered deals, smooth hand reflow, a breathing gold table border on your turn, screen shake on a THULLA or rang reveal, confetti when you win, and haptics on every big moment. |
 | 🎨 **Polished feel** | Animated splash, bid bubbles, card throws, trick pickups, middle-pile sweeps, Rang reveal, and synthesized sound effects. |
 
 ## 📱 Screenshots
 
 <table>
   <tr>
-    <td align="center"><img src="submission/screenshots/03-home-menu.png" width="200"/><br/><sub>Home menu</sub></td>
-    <td align="center"><img src="submission/screenshots/02-sign-in.png" width="200"/><br/><sub>Email sign-in</sub></td>
-    <td align="center"><img src="submission/screenshots/13-online-lobby-room-code.png" width="200"/><br/><sub>Online lobby & room code</sub></td>
-    <td align="center"><img src="submission/screenshots/05-choose-rang.png" width="200"/><br/><sub>Choosing Rang (old rules)</sub></td>
+    <td align="center"><img src="submission/screenshots/03-home-rang.png" width="200"/><br/><sub>Home: pick Rang or Thulla</sub></td>
+    <td align="center"><img src="submission/screenshots/05-profile-pictures.png" width="200"/><br/><sub>50 profile pictures</sub></td>
+    <td align="center"><img src="submission/screenshots/15-same-wifi-rooms.png" width="200"/><br/><sub>Same Wi-Fi: rooms found automatically</sub></td>
+    <td align="center"><img src="submission/screenshots/16-lobby-avatars.png" width="200"/><br/><sub>Lobby with avatars</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="submission/screenshots/06-your-turn-legal-cards.png" width="200"/><br/><sub>Your turn: legal cards lift</sub></td>
-    <td align="center"><img src="submission/screenshots/07-illegal-move-rejected.png" width="200"/><br/><sub>Illegal move explained</sub></td>
-    <td align="center"><img src="submission/screenshots/08-pair-to-team-pile.png" width="200"/><br/><sub>Collecting tricks (old rules)</sub></td>
-    <td align="center"><img src="submission/screenshots/10-game-over-result.png" width="200"/><br/><sub>Game over</sub></td>
+    <td align="center"><img src="submission/screenshots/10-rang-bidding.png" width="200"/><br/><sub>Rang: bidding</sub></td>
+    <td align="center"><img src="submission/screenshots/11-rang-hide-card.png" width="200"/><br/><sub>Rang: hide the rang card</sub></td>
+    <td align="center"><img src="submission/screenshots/13-rang-revealed.png" width="200"/><br/><sub>Rang: reveal</sub></td>
+    <td align="center"><img src="submission/screenshots/14-rang-result.png" width="200"/><br/><sub>Rang: result vs bid</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="submission/screenshots/06-thulla-deal.png" width="200"/><br/><sub>Thulla: Ace of Spades leads</sub></td>
+    <td align="center"><img src="submission/screenshots/07-thulla-pickup.png" width="200"/><br/><sub>Thulla: THULLA! pickup</sub></td>
+    <td align="center"><img src="submission/screenshots/08-thulla-result-emoji.png" width="200"/><br/><sub>Thulla: result + emoji tray</sub></td>
+    <td align="center"><img src="submission/screenshots/17-online-thulla-voice-emoji.png" width="200"/><br/><sub>Online: emoji + hold to talk</sub></td>
   </tr>
 </table>
 
@@ -101,7 +109,7 @@ npx expo start                  # press a (Android), i (iOS) or w (web)
 | Command | What it does |
 |---|---|
 | `npm test` | Runs 28 rules unit tests |
-| `npm run server` | Starts the game server on `:3000` (for **Local room**) |
+| `npm run server` | Starts the game server on `:3000` (for local development) |
 | `npx tsc --noEmit` | Type check |
 | `npx expo lint` | Lint |
 | `npx eas-cli@latest build -p android --profile preview` | Builds an installable **APK** |
@@ -115,6 +123,9 @@ src/
   game/rang.test.ts           Unit tests
   game/thulla.ts              Thulla rules engine and bots (thulla.test.ts: tests)
   game/voice.ts               Push-to-talk recording and playback
+  game/haptics.ts · profile.ts  Vibrations · saved profile picture
+  components/fx.tsx           Reanimated effects: swipe cards, confetti, shake, glow, avatars
+  screens/AvatarPicker.tsx    Choose one of 50 profile logos
   game/useLocalGame.ts        Offline vs-AI game loop
   game/history.ts             Save and load game history (Firestore)
   game/sounds.ts              Sound effects
@@ -132,7 +143,7 @@ See **[details.md](details.md)** for a file-by-file walkthrough and explanations
 
 ## 🧰 Tech stack
 
-Expo SDK 58 · React Native 0.88 · TypeScript · React Native `Animated` · Socket.io · Node.js · Firebase Auth · Cloud Firestore · expo-audio · expo-splash-screen · EAS Build · Railway (Docker)
+Expo SDK 58 · React Native 0.88 · TypeScript · Reanimated 4 · Gesture Handler 3 · expo-haptics · React Native `Animated` · Socket.io · Node.js · Firebase Auth · Cloud Firestore · expo-audio · expo-splash-screen · EAS Build · Railway (Docker)
 
 ---
 

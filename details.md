@@ -40,6 +40,17 @@ Rang is a 4-player, 2-team trick-taking card game built with **Expo (React Nativ
 
 **Emojis and voice.** 😀 opens 12 reactions; the server relays `emoji` to the room and each one floats over the sender's seat. In online and local rooms, **Hold to talk** records a short mono AAC clip (`expo-audio` recorder, max 15 s). The server relays it as base64 (`voice`) to the other players, whose clips play one after another while a 🔊 badge marks the speaker.
 
+**Same Wi-Fi rooms.** No IP addresses or PC server. A room created in Same Wi-Fi mode is tagged with the creator's public network: the first `x-forwarded-for` address behind Railway's proxy, using the whole IPv4 address or the IPv6 /64 prefix. Phones on the same Wi-Fi share that address, so the server's `listRooms` reply (polled every 3 s) shows each player only the rooms on their own network.
+
+**Profile pictures.** 50 logo badges (`AVATARS` in `components/fx.tsx`). A signed-in player's choice is saved on their Firebase profile (`photoURL = "avatar:N"`), and a guest's in AsyncStorage. It is sent when joining a room and shown at the table and in room lists.
+
+**Effects at 60 fps.** `components/fx.tsx` uses Reanimated 4 shared values and Gesture Handler 3 hooks, so animations run on the UI thread:
+- `SwipeCard`: tap, or drag up past 46 px, to play. Cards deal in with a stagger and reflow with `LinearTransition`.
+- `FxTable`: the gold border breathes on your turn, and the table shakes on a thulla or rang reveal.
+- `Confetti`: 60 particles when you win.
+
+`game/haptics.ts` vibrates alongside every sound effect.
+
 **Safe areas.** The app is wrapped in `SafeAreaProvider`, and every screen uses `SafeAreaView` from `react-native-safe-area-context`, so no button sits under the camera notch, the status bar or the gesture bar.
 
 **Other features:** 30-second turn timer (the server auto-plays a legal card), Restart (two-tap confirm), Play again (the deal rotates), bots fill empty seats, and a bot plays for anyone who leaves until they rejoin with the same name.

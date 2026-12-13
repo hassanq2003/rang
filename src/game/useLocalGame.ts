@@ -41,7 +41,7 @@ export function useReactions() {
 }
 
 /** Offline game against 3 bots, run entirely on the device. Mirrors the server's room payload. */
-export function useLocalGame(name: string, gameType: GameType = 'rang') {
+export function useLocalGame(name: string, gameType: GameType = 'rang', avatar = 0) {
   const [game, setGame] = useState<AnyGame>(() => fresh(gameType));
   const [message, setMessage] = useState<string | null>(null);
   const { reactions, add } = useReactions();
@@ -100,7 +100,7 @@ export function useLocalGame(name: string, gameType: GameType = 'rang') {
     roomId: 'vs AI',
     gameType,
     seat: ME,
-    players: [name || 'You', 'Bot West', gameType === 'thulla' ? 'Bot North' : 'Bot Partner', 'Bot East'].map((n, i) => ({ name: n, connected: true, bot: i > 0 })),
+    players: [name || 'You', 'Bot West', gameType === 'thulla' ? 'Bot North' : 'Bot Partner', 'Bot East'].map((n, i) => ({ name: n, avatar: [avatar, 41, 27, 3][i], connected: true, bot: i > 0 })),
     game: gameType === 'thulla' ? thullaViewFor(game as ThullaState, ME) : viewFor(game as GameState, ME),
     turnMsLeft: null,
     deadlineAt: null,

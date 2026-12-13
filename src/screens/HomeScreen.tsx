@@ -5,13 +5,18 @@ import { StatusBar } from 'expo-status-bar';
 import { useLocalGame, type GameType } from '../game/useLocalGame';
 import { playSound } from '../game/sounds';
 import { C, IntroSplash, ThemedBackground, themed } from '../theme';
-import { Game, LAN_SERVER_URL, NetworkPlay, ONLINE_SERVER_URL } from './RangScreen';
+import { Game, NetworkPlay, ONLINE_SERVER_URL } from './RangScreen';
 import { signOut } from 'firebase/auth';
 import { auth } from '../firebase';
 import AuthScreen, { useAuthUser } from './AuthScreen';
 import HistoryScreen from './HistoryScreen';
+import AvatarPicker from './AvatarPicker';
+import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { Avatar, staggerIn } from '../components/fx';
+import { useAvatar } from '../game/profile';
+import { haptic } from '../game/haptics';
 
-type Mode = 'home' | 'online' | 'local' | 'ai' | 'history';
+type Mode = 'home' | 'online' | 'local' | 'ai' | 'history' | 'avatar';
 const GAME_NAME: Record<GameType, string> = { rang: 'Rang', thulla: 'Thulla' };
 
 export default function HomeScreen() {
@@ -23,6 +28,7 @@ export default function HomeScreen() {
   const [aiName, setAiName] = useState('');
   const [aiStarted, setAiStarted] = useState(false);
   const [gameType, setGameType] = useState<GameType>('rang');
+  const { avatar, choose } = useAvatar(user);
   const endIntro = useCallback(() => setIntro(false), []);
   const home = () => {
     setMode('home');
@@ -37,14 +43,19 @@ export default function HomeScreen() {
   if (intro || user === undefined) screen = <IntroSplash onDone={endIntro} />;
   else if (!user && !guest) screen = <AuthScreen onGuest={() => setGuest(true)} />;
   else if (mode === 'history' && user) screen = <HistoryScreen uid={user.uid} onBack={home} />;
-  else if (mode === 'online') screen = <NetworkPlay key="online" title={`Online · ${GAME_NAME[gameType]}`} gameType={gameType} mode="online" defaultName={displayName} initialUrl={ONLINE_SERVER_URL} editableUrl={false} onBack={home} />;
-  else if (mode === 'local') screen = <NetworkPlay key="local" title={`Local room · ${GAME_NAME[gameType]}`} gameType={gameType} mode="local" defaultName={displayName} initialUrl={LAN_SERVER_URL} editableUrl onBack={home} />;
-  else if (mode === 'ai' && aiStarted) screen = <AiGame name={aiName || displayName} gameType={gameType} onLeave={home} />;
+  else if (mode === 'avatar') screen = <AvatarPicker value={avatar} onChoose={choose} onBack={home} />;
+  else if (mode === 'online') screen = <NetworkPlay key="online" title={`Online · ${GAME_NAME[gameType]}`} gameType={gameType} avatar={avatar} mode="online" defaultName={displayName} initialUrl={ONLINE_SERVER_URL} editableUrl={false} onBack={home} />;
+  else if (mode === 'local') screen = <NetworkPlay key="local" title={`Same Wi-Fi · ${GAME_NAME[gameType]}`} gameType={gameType} avatar={avatar} wifi mode="local" defaultName={displayName} initialUrl={ONLINE_SERVER_URL} editableUrl={false} onBack={home} />;
+  else if (mode === 'ai' && aiStarted) screen = <AiGame name={aiName || displayName} gameType={gameType} avatar={avatar} onLeave={home} />;
   else
     screen = (
       <ThemedBackground dim={0.2}>
         <SafeAreaView style={styles.flex}>
           <View style={styles.account}>
+            <Pressable onPress={() => go('avatar')} accessibilityLabel="Change profile picture" hitSlop={6}>
+              <Avatar id={avatar} size={34} />
+              <Text style={styles.editBadge}>✎</Text>
+            </Pressable>
             <Text style={styles.accountText} numberOfLines={1}>{user ? `👤 ${displayName || user.email}` : '👤 Guest'}</Text>
             {user ? (
               <Pressable onPress={() => auth && signOut(auth)}><Text style={styles.accountLink}>Sign out</Text></Pressable>
@@ -67,19 +78,13 @@ export default function HomeScreen() {
                   </View>
                 ) : (
                   <View style={styles.gap}>
-                    <View style={styles.picker}>
-                      {(['rang', 'thulla'] as GameType[]).map((g) => (
-                        <Pressable key={g} style={[styles.pick, gameType === g && styles.pickOn]} onPress={() => setGameType(g)} accessibilityLabel={`Play ${GAME_NAME[g]}`}>
-                          <Text style={[styles.pickText, gameType === g && styles.pickTextOn]}>{g === 'rang' ? '♥ Rang' : '♠ Thulla'}</Text>
-                        </Pressable>
-                      ))}
-                    </View>
+                    <GamePicker value={gameType} onChange={setGameType} />
                     <Text style={[styles.hint, styles.center]}>{gameType === 'thulla' ? 'Thulla: follow suit, dodge the pickup, empty your hand first.' : 'Rang: bid, hide the trump, win the tricks.'}</Text>
-                    <ModeButton icon="🌐" label="Online" hint="Create or join a room with friends anywhere" onPress={() => go('online')} />
-                    <ModeButton icon="📶" label="Local room" hint="Same Wi-Fi, server on a PC" onPress={() => go('local')} />
-                    <ModeButton icon="🤖" label="Against AI" hint="Offline practice with bots" onPress={() => go('ai')} />
+                    <ModeButton i={0} icon="🌐" label="Online" hint="Create or join a room with friends anywhere" onPress={() => go('online')} />
+                    <ModeButton i={1} icon="📶" label="Same Wi-Fi" hint="See and join rooms on your Wi-Fi — no setup" onPress={() => go('local')} />
+                    <ModeButton i={2} icon="🤖" label="Against AI" hint="Offline practice with bots" onPress={() => go('ai')} />
                     {user ? (
-                      <ModeButton icon="📜" label="History" hint="Your past games and scores" onPress={() => go('history')} />
+                      <ModeButton i={3} icon="📜" label="History" hint="Your past games and scores" onPress={() => go('history')} />
                     ) : (
                       <Text style={styles.hint}>Sign in to save your game history.</Text>
                     )}
@@ -112,8 +117,29 @@ function FadeUp({ children }: { children: React.ReactNode }) {
   );
 }
 
-function ModeButton({ icon, label, hint, onPress }: { icon: string; label: string; hint: string; onPress: () => void }) {
+/** Rang / Thulla switch with a gold pill that springs to the selected side. */
+function GamePicker({ value, onChange }: { value: GameType; onChange: (g: GameType) => void }) {
+  const [w, setW] = useState(0);
+  const x = useSharedValue(value === 'thulla' ? 1 : 0);
+  React.useEffect(() => {
+    x.value = withSpring(value === 'thulla' ? 1 : 0, { damping: 15, stiffness: 160 });
+  }, [value, x]);
+  const pill = useAnimatedStyle(() => ({ width: (w - 8) / 2, transform: [{ translateX: (x.value * (w - 8)) / 2 }] }));
   return (
+    <View style={styles.picker} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+      {w > 0 && <Reanimated.View style={[styles.pickPill, pill]} />}
+      {(['rang', 'thulla'] as GameType[]).map((g) => (
+        <Pressable key={g} style={styles.pick} onPress={() => { haptic('tap'); onChange(g); }} accessibilityLabel={`Play ${GAME_NAME[g]}`}>
+          <Text style={[styles.pickText, value === g && styles.pickTextOn]}>{g === 'rang' ? '♥ Rang' : '♠ Thulla'}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function ModeButton({ i, icon, label, hint, onPress }: { i: number; icon: string; label: string; hint: string; onPress: () => void }) {
+  return (
+    <Reanimated.View entering={staggerIn(i)}>
     <Pressable style={({ pressed }) => [styles.mode, pressed && styles.modePressed]} onPress={onPress}>
       <View style={styles.iconBadge}><Text style={styles.modeIcon}>{icon}</Text></View>
       <View style={styles.flex}>
@@ -122,11 +148,12 @@ function ModeButton({ icon, label, hint, onPress }: { icon: string; label: strin
       </View>
       <Text style={styles.chevron}>›</Text>
     </Pressable>
+    </Reanimated.View>
   );
 }
 
-function AiGame({ name, gameType, onLeave }: { name: string; gameType: GameType; onLeave: () => void }) {
-  const { room, message, emit, reactions } = useLocalGame(name, gameType);
+function AiGame({ name, gameType, avatar, onLeave }: { name: string; gameType: GameType; avatar: number; onLeave: () => void }) {
+  const { room, message, emit, reactions } = useLocalGame(name, gameType, avatar);
   return (
     <SafeAreaView style={[styles.flex, { backgroundColor: C.bg }]}>
       <Game room={room} message={message} emit={emit} onLeave={onLeave} mode="ai" reactions={reactions} />
@@ -154,11 +181,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', margin: 12, paddingHorizontal: 12, paddingVertical: 8,
     backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 20, borderWidth: 1, borderColor: 'rgba(212,175,55,0.5)',
   },
-  accountText: { color: C.cream, flex: 1, marginRight: 8 },
+  accountText: { color: C.cream, flex: 1, marginHorizontal: 10 },
   accountLink: { color: C.gold, fontWeight: '700' },
   picker: { flexDirection: 'row', gap: 8, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 14, padding: 4, borderWidth: 1, borderColor: 'rgba(212,175,55,0.5)' },
   pick: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
-  pickOn: { backgroundColor: C.crimson, borderWidth: 1.5, borderColor: C.goldLight },
+  pickPill: { position: 'absolute', left: 4, top: 4, bottom: 4, borderRadius: 10, backgroundColor: C.crimson, borderWidth: 1.5, borderColor: C.goldLight },
+  editBadge: { position: 'absolute', right: -4, bottom: -4, fontSize: 10, color: C.bg, backgroundColor: C.goldLight, borderRadius: 7, width: 14, height: 14, textAlign: 'center', overflow: 'hidden' },
   pickText: { color: C.muted, fontWeight: '800', fontSize: 16 },
   pickTextOn: { color: C.cream },
   center: { textAlign: 'center' },

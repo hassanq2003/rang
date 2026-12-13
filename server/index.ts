@@ -31,6 +31,7 @@ type AnyGame = GameState | ThullaState;
 
 interface Player {
   name: string;
+  avatar: number;
   socketId: string | null; // null while disconnected (or always, for bots)
   bot: boolean;
 }
@@ -38,6 +39,9 @@ interface Player {
 interface Room {
   id: string;
   type: GameType;
+  /** Public network of the creator; rooms made in Wi-Fi mode are listed to others on it. */
+  network: string;
+  wifi: boolean;
   players: Player[]; // index = seat
   game: AnyGame | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -55,7 +59,7 @@ const io = new Server(http, { cors: { origin: '*' }, maxHttpBufferSize: 1_000_00
 const isOnline = (p: Player) => !!p.socketId && io.sockets.sockets.has(p.socketId);
 
 function broadcast(room: Room) {
-  const players = room.players.map((p) => ({ name: p.name, connected: p.bot || isOnline(p), bot: p.bot || !isOnline(p) }));
+  const players = room.players.map((p) => ({ name: p.name, avatar: p.avatar, connected: p.bot || isOnline(p), bot: p.bot || !isOnline(p) }));
   const turnMsLeft = room.deadline ? Math.max(0, room.deadline - Date.now()) : null;
   room.players.forEach((p, seat) => {
     if (!p.socketId) return;
@@ -112,6 +116,24 @@ function begin(room: Room) {
   schedule(room);
 }
 
+const AVATAR_COUNT = 50;
+const avatarOf = (v: unknown, fallback = 0) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 && n < AVATAR_COUNT ? n : fallback;
+};
+
+/**
+ * Players on the same Wi-Fi share one public IPv4 address (or one IPv6 /64).
+ * Behind Railway's proxy the client address is the first x-forwarded-for entry.
+ */
+function networkOf(socket: Socket): string {
+  const fwd = socket.handshake.headers['x-forwarded-for'];
+  const raw = String((Array.isArray(fwd) ? fwd[0] : fwd) ?? socket.handshake.address ?? '').split(',')[0].trim();
+  const ip = raw.replace(/^::ffff:/, '');
+  if (ip === '::1' || ip === '127.0.0.1') return 'local';
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+}
+
 function newRoomId(): string {
   let id: string;
   do id = String(Math.floor(1000 + Math.random() * 9000));
@@ -130,22 +152,23 @@ io.on('connection', (socket: Socket) => {
   const reject = (reason: string) => socket.emit('rejected', { reason });
   const mySeat = () => (room ? (room.players.findIndex((p) => p.socketId === socket.id) as Seat | -1) : -1);
 
-  const enter = (roomId: string, rawName: unknown, type: GameType | null) => {
+  const enter = (roomId: string, rawName: unknown, type: GameType | null, rawAvatar: unknown, wifi = false) => {
     const name = String(rawName ?? '').trim().slice(0, 20);
     if (!name) return reject('Enter a name.');
     if (room) return reject('You are already in a room.');
     if (!/^\d{1,8}$/.test(roomId)) return reject('Room number must be 1–8 digits.');
     let r = rooms.get(roomId);
     if (!r) {
-      rooms.set(roomId, (r = { id: roomId, type: type ?? 'rang', players: [], game: null, timer: null, deadline: null }));
+      rooms.set(roomId, (r = { id: roomId, type: type ?? 'rang', network: networkOf(socket), wifi, players: [], game: null, timer: null, deadline: null }));
     }
     const existing = r.players.find((p) => !p.bot && p.name.toLowerCase() === name.toLowerCase());
     if (existing) {
       if (isOnline(existing)) return reject('That name is taken in this room.');
       existing.socketId = socket.id; // reconnect / rejoin
+      existing.avatar = avatarOf(rawAvatar, existing.avatar);
     } else {
       if (r.players.length >= 4) return reject(r.game ? 'Game in progress — rejoin with your original name.' : 'Room is full.');
-      r.players.push({ name, socketId: socket.id, bot: false });
+      r.players.push({ name, avatar: avatarOf(rawAvatar), socketId: socket.id, bot: false });
     }
     room = r;
     socket.join(r.id);
@@ -155,16 +178,33 @@ io.on('connection', (socket: Socket) => {
   };
 
   const gameType = (t: unknown): GameType => (t === 'thulla' ? 'thulla' : 'rang');
-  socket.on('create', ({ name, gameType: t }: { name: string; gameType?: GameType }) => enter(newRoomId(), name, gameType(t)));
-  socket.on('join', ({ roomId, name, gameType: t }: { roomId: string; name: string; gameType?: GameType }) =>
-    enter(String(roomId ?? '').trim(), name, t ? gameType(t) : null));
+  type EnterArgs = { name: string; gameType?: GameType; avatar?: number; wifi?: boolean };
+  socket.on('create', ({ name, gameType: t, avatar, wifi }: EnterArgs) => enter(newRoomId(), name, gameType(t), avatar, !!wifi));
+  socket.on('join', ({ roomId, name, gameType: t, avatar }: EnterArgs & { roomId: string }) =>
+    enter(String(roomId ?? '').trim(), name, t ? gameType(t) : null, avatar));
+
+  // Rooms created in Wi-Fi mode by someone on the same network as this socket.
+  socket.on('listRooms', (_: unknown, ack?: (rooms: object[]) => void) => {
+    if (typeof ack !== 'function') return;
+    const net = networkOf(socket);
+    ack(
+      [...rooms.values()]
+        .filter((r) => r.wifi && r.network === net && r.players.some((p) => !p.bot && isOnline(p)))
+        .map((r) => ({
+          roomId: r.id,
+          gameType: r.type,
+          started: !!r.game,
+          players: r.players.map((p) => ({ name: p.name, avatar: p.avatar, bot: p.bot })),
+        })),
+    );
+  });
 
   socket.on('addBot', () => {
     if (!room || mySeat() === -1) return reject('Join a room first.');
     if (room.game || room.players.length >= 4) return reject('The table is full.');
     let n = 1;
     while (room.players.some((p) => p.name === `Bot ${n}`)) n++;
-    room.players.push({ name: `Bot ${n}`, socketId: null, bot: true });
+    room.players.push({ name: `Bot ${n}`, avatar: Math.floor(Math.random() * AVATAR_COUNT), socketId: null, bot: true });
     if (room.players.length === 4) begin(room);
     broadcast(room);
   });

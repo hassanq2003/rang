@@ -21,13 +21,15 @@ import type { ThullaView } from '../game/thulla';
 import { useReactions, type GameType, type Reaction } from '../game/useLocalGame';
 import { usePushToTalk, useVoicePlayback, type TalkState, type VoiceClip } from '../game/voice';
 import { ThemedBackground, themed } from '../theme';
+import { Avatar, Confetti, FxTable, SwipeCard } from '../components/fx';
+import { ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import { recordFrom, recordThulla, saveGame, type GameMode } from '../game/history';
 
 interface RoomPayload {
   roomId: string;
   gameType?: GameType;
   seat: Seat;
-  players: { name: string; connected: boolean; bot: boolean }[];
+  players: { name: string; connected: boolean; bot: boolean; avatar?: number }[];
   game: PlayerView | ThullaView | null;
   turnMsLeft: number | null;
   /** Local clock time when the current turn auto-plays (computed on receipt). */
@@ -55,7 +57,33 @@ export const ONLINE_SERVER_URL = DEFAULT_URL;
 export const LAN_SERVER_URL = Platform.OS === 'web' ? 'http://localhost:3000' : `http://${LOCAL_PC_IP}:3000`;
 
 /** Create/join a room on a server: online (hosted) or local (a PC on the same Wi-Fi). */
-export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultName = '', mode, gameType = 'rang' }: { initialUrl: string; editableUrl: boolean; title: string; onBack: () => void; defaultName?: string; mode: GameMode; gameType?: GameType }) {
+interface LanRoom {
+  roomId: string;
+  gameType: GameType;
+  started: boolean;
+  players: { name: string; avatar?: number; bot: boolean }[];
+}
+
+/** Asks the server every few seconds for rooms created on the same Wi-Fi. */
+function useWifiRooms(url: string, enabled: boolean) {
+  const [list, setList] = useState<LanRoom[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const s = io(url, { transports: ['websocket', 'polling'], timeout: 40000 });
+    const ask = () => s.connected && s.emit('listRooms', {}, (rooms: LanRoom[]) => { setList(rooms); setError(null); });
+    s.on('connect', ask);
+    s.on('connect_error', () => setError('Looking for the game server… (a sleeping free server can take ~30s)'));
+    const iv = setInterval(ask, 3000);
+    return () => {
+      clearInterval(iv);
+      s.disconnect();
+    };
+  }, [url, enabled]);
+  return { list, error };
+}
+
+export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultName = '', mode, gameType = 'rang', avatar = 0, wifi = false }: { initialUrl: string; editableUrl: boolean; title: string; onBack: () => void; defaultName?: string; mode: GameMode; gameType?: GameType; avatar?: number; wifi?: boolean }) {
   const [serverUrl, setServerUrl] = useState(initialUrl);
   const [roomId, setRoomId] = useState('');
   const [name, setName] = useState(defaultName);
@@ -66,6 +94,7 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
   const socketRef = useRef<Socket | null>(null);
   /** Room we are in, so an automatic reconnect rejoins the same seat. */
   const roomIdRef = useRef<string | null>(null);
+  const lan = useWifiRooms(serverUrl, wifi && !room);
   const { reactions, add: addReaction } = useReactions();
   const playback = useVoicePlayback();
   const talk = usePushToTalk(useCallback((clip: { data: string; mime: string }) => void socketRef.current?.emit('voice', clip), []));
@@ -83,8 +112,8 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
     s.on('connect', () => {
       setOnline(true);
       setMessage(null);
-      if (roomIdRef.current) s.emit('join', { roomId: roomIdRef.current, name });
-      else s.emit('create', { name, gameType });
+      if (roomIdRef.current) s.emit('join', { roomId: roomIdRef.current, name, avatar });
+      else s.emit('create', { name, gameType, avatar, wifi });
     });
     s.on('disconnect', () => setOnline(false));
     s.on('connect_error', () => {
@@ -128,13 +157,41 @@ export function NetworkPlay({ initialUrl, editableUrl, title, onBack, defaultNam
           )}
           <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Your name" placeholderTextColor="#a8907f" />
           <Pressable style={styles.button} onPress={() => connect('create')}>
-            <Text style={styles.buttonText}>Create new room</Text>
+            <Text style={styles.buttonText}>{wifi ? 'Create room on this Wi-Fi' : 'Create new room'}</Text>
           </Pressable>
-          <Text style={styles.or}>— or join a friend —</Text>
-          <TextInput style={styles.input} value={roomId} onChangeText={setRoomId} placeholder="Room number" placeholderTextColor="#a8907f" keyboardType="number-pad" />
-          <Pressable style={[styles.button, styles.buttonAlt]} onPress={() => connect('join')}>
-            <Text style={[styles.buttonText, styles.buttonAltText]}>Join room</Text>
-          </Pressable>
+          {wifi ? (
+            <>
+              <Text style={styles.or}>— rooms on this Wi-Fi —</Text>
+              {lan.list === null ? (
+                <Text style={styles.small}>{lan.error ?? 'Searching…'}</Text>
+              ) : lan.list.length === 0 ? (
+                <Text style={styles.small}>No rooms yet. Create one, and friends on this Wi-Fi will see it here.</Text>
+              ) : (
+                <View style={styles.lanListInner}>
+                  {lan.list.slice(0, 6).map((r) => (
+                    <Pressable key={r.roomId} style={({ pressed }) => [styles.lanRoom, pressed && styles.lanPressed]} onPress={() => connect('join', r.roomId)} accessibilityLabel={`Join room ${r.roomId}`}>
+                      <View style={styles.lanAvatars}>
+                        {r.players.map((p, i) => <View key={i} style={i ? styles.lanOverlap : null}><Avatar id={p.avatar} size={30} /></View>)}
+                      </View>
+                      <View style={styles.flex}>
+                        <Text style={styles.lanTitle}>{r.gameType === 'thulla' ? '♠ Thulla' : '♥ Rang'} · Room {r.roomId}</Text>
+                        <Text style={styles.small} numberOfLines={1}>{r.players.map((p) => p.name).join(', ')} · {r.started ? 'playing' : `${r.players.length}/4 waiting`}</Text>
+                      </View>
+                      <Text style={styles.lanJoin}>Join ›</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+            </>
+          ) : (
+            <>
+              <Text style={styles.or}>— or join a friend —</Text>
+              <TextInput style={styles.input} value={roomId} onChangeText={setRoomId} placeholder="Room number" placeholderTextColor="#a8907f" keyboardType="number-pad" />
+              <Pressable style={[styles.button, styles.buttonAlt]} onPress={() => connect('join')}>
+                <Text style={[styles.buttonText, styles.buttonAltText]}>Join room</Text>
+              </Pressable>
+            </>
+          )}
           {lastRoom && (
             <Pressable style={[styles.button, styles.buttonAlt]} onPress={() => connect('join', lastRoom)}>
               <Text style={[styles.buttonText, styles.buttonAltText]}>↩ Rejoin room {lastRoom}</Text>
@@ -329,43 +386,6 @@ function ShakeText({ text }: { text: string }) {
     ).start();
   }, [x]);
   return <Animated.Text style={[styles.error, { transform: [{ translateX: x }] }]}>{text}</Animated.Text>;
-}
-
-function HandCard({ card, index, legal, myTurn, onPress }: { card: Card; index: number; legal: boolean; myTurn: boolean; onPress: () => void }) {
-  const [enter] = useState(() => new Animated.Value(0));
-  const [lift] = useState(() => new Animated.Value(0));
-  const [press] = useState(() => new Animated.Value(1));
-
-  useEffect(() => {
-    Animated.timing(enter, { toValue: 1, duration: 420, delay: index * 45, easing: Easing.out(Easing.back(1.5)), useNativeDriver }).start();
-  }, [enter, index]);
-  useEffect(() => {
-    Animated.spring(lift, { toValue: myTurn && legal ? -12 : 0, friction: 5, useNativeDriver }).start();
-  }, [lift, legal, myTurn]);
-
-  const pressTo = (toValue: number) => Animated.spring(press, { toValue, friction: 5, useNativeDriver }).start();
-
-  return (
-    <Pressable onPress={onPress} onPressIn={() => pressTo(0.92)} onPressOut={() => pressTo(1)} accessibilityLabel={`${rankLabel(card.rank)} of ${card.suit}`}>
-      <Animated.View
-        style={[
-          styles.handCard,
-          myTurn && legal && styles.legal,
-          myTurn && !legal && styles.faded,
-          {
-            opacity: enter,
-            transform: [
-              { translateY: Animated.add(enter.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }), lift) },
-              { rotate: enter.interpolate({ inputRange: [0, 1], outputRange: ['-18deg', '0deg'] }) },
-              { scale: press },
-            ],
-          },
-        ]}
-      >
-        <Image source={imageFor(card)} style={styles.handImage} resizeMode="contain" />
-      </Animated.View>
-    </Pressable>
-  );
 }
 
 /** While Rang is being chosen: the chooser's 5 cards fan and bob, and the suits cycle in the middle. */
@@ -627,6 +647,8 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
   const last = game.lastTrick;
   const myTurn = game.phase === 'playing' && game.turn === seat;
   const place = (s: number) => game.finishOrder.indexOf(s) + 1;
+  const picksUp = (s: number) => (s === seat ? 'You pick up' : `${nameOf(s)} picks up`);
+  const celebrate = useDelayed(finished && game.result?.loser !== seat, HOLD_MS + FLY_MS);
 
   const seatLabel = (side: Side) => {
     const s = seatAt(side);
@@ -636,6 +658,7 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
       <View key={side} style={[styles.seatLabel, styles[`label_${side}`]]} pointerEvents="none">
         <View style={styles.nameRow}>
           {active && <TurnPulse />}
+          <Avatar id={players[s]?.avatar} size={22} />
           <Text style={[styles.seatName, s === seat && styles.allyName, active && styles.activeSeat]}>
             {nameOf(s)}{s === seat ? ' (you)' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
           </Text>
@@ -658,7 +681,7 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
   else status = place(seat) > 0 ? `You're safe! Waiting for ${nameOf(game.turn)}…` : `Waiting for ${nameOf(game.turn)}…`;
   if (collecting && last && !finished) {
     status = last.outcome === 'thulla'
-      ? `THULLA by ${nameOf(last.thullaBy!)}! ${nameOf(last.winner)} picks up ${last.plays.length} cards. ${status}`
+      ? `THULLA by ${last.thullaBy === seat ? 'you' : nameOf(last.thullaBy!)}! ${picksUp(last.winner)} ${last.plays.length} cards. ${status}`
       : `Trick discarded — ${nameOf(last.winner)} was highest. ${status}`;
   }
 
@@ -676,7 +699,7 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
         <Text style={styles.teamText}>Everyone for themselves · empty your hand · last one holding cards loses</Text>
       </View>
 
-      <View style={styles.table} onLayout={onLayout}>
+      <FxTable style={styles.table} onLayout={onLayout} glow={myTurn} shakeKey={last?.outcome === 'thulla' ? game.tricksPlayed : null}>
         {W > 0 && (
           <>
             {SIDES.map(seatLabel)}
@@ -709,7 +732,7 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
                 {last.outcome === 'thulla' && (
                   <PopIn key={`thulla-${game.tricksPlayed}`} delay={250} fadeAfter={1500} style={[styles.reveal, styles.thullaBurst, { left: cx - 70, top: cy - 70 }]}>
                     <Text style={styles.thullaWord}>THULLA!</Text>
-                    <Text style={styles.revealBy}>{nameOf(last.winner)} picks up</Text>
+                    <Text style={styles.revealBy}>{picksUp(last.winner)}</Text>
                   </PopIn>
                 )}
               </>
@@ -732,7 +755,8 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
             </Pressable>
           </PopIn>
         )}
-      </View>
+      </FxTable>
+      {celebrate && <Confetti />}
 
       <View style={styles.statusRow}>
         <Text style={styles.status}>{status}</Text>
@@ -741,11 +765,11 @@ function ThullaGame({ room, message, emit, onLeave, mode, reactions, voice, game
       {message && <ShakeText key={message} text={message} />}
       <TableTools emit={emit} voice={voice} />
 
-      <ScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand}>
+      <GHScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand} showsHorizontalScrollIndicator={false}>
         {sortedHand.map((card, i) => (
-          <HandCard key={card.id} card={card} index={i} myTurn={myTurn} legal={game.legalCardIds.includes(card.id)} onPress={() => emit('playCard', { cardId: card.id })} />
+          <SwipeCard key={card.id} image={imageFor(card)} label={`${rankLabel(card.rank)} of ${card.suit}`} index={i} myTurn={myTurn} legal={game.legalCardIds.includes(card.id)} onPlay={() => emit('playCard', { cardId: card.id })} />
         ))}
-      </ScrollView>
+      </GHScrollView>
     </View>
   );
 }
@@ -771,6 +795,7 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
   const pileKey = JSON.stringify(game ? [game.teamTricks, game.pot] : null);
   const shownPiles = JSON.parse(useDelayed(pileKey, collecting ? HOLD_MS + FLY_MS + 300 : 0)) as [[number, number], number] | null;
   useGameSounds(game, seat, message, HOLD_MS);
+  const celebrate = useDelayed(!!game && game.phase === 'finished' && game.result?.winner === myTeam, HOLD_MS + FLY_MS);
 
   // Save to history once, when this client sees the game change to finished.
   const prevPhase = useRef(game?.phase);
@@ -810,7 +835,8 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
           <PopIn><Text style={styles.roomCode}>{room.roomId}</Text></PopIn>
           <Text style={styles.status}>Waiting for players ({players.length}/4)</Text>
           {players.map((p, i) => (
-            <PopIn key={p.name} delay={i * 80}>
+            <PopIn key={p.name} delay={i * 80} style={styles.lobbyRow}>
+              <Avatar id={p.avatar} size={28} />
               <Text style={styles.playerLine}>
                 Seat {i + 1}: {p.bot ? '🤖 ' : ''}{p.name}{i === seat ? ' (you)' : ''} · Team {i % 2 === 0 ? 'A' : 'B'}
               </Text>
@@ -858,6 +884,7 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
       <View style={[styles.seatLabel, styles[`label_${side}`]]} pointerEvents="none">
         <View style={styles.nameRow}>
           {active && <TurnPulse />}
+          <Avatar id={players[s]?.avatar} size={22} />
           <Text style={[styles.seatName, teamOf(s) === myTeam && styles.allyName, active && styles.activeSeat]}>
             {nameOf(s)}{s === seat ? ' (you)' : ''}{s === game.bidder ? ' ★' : ''}{!players[s]?.connected ? ' 🤖 (away)' : ''}
           </Text>
@@ -907,7 +934,7 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
         <Text style={styles.teamText}>{nameOf((seat + 1) % 4)} & {nameOf((seat + 3) % 4)}{bidTeam !== null && bidTeam !== myTeam ? ' (bidding)' : ''}</Text>
       </View>
 
-      <View style={styles.table} onLayout={onLayout}>
+      <FxTable style={styles.table} onLayout={onLayout} glow={myTurn || (game.phase === 'bidding' && game.turn === seat) || (game.phase === 'choosing' && iAmBidder)} shakeKey={game.revealed ? `rev-${game.revealedAt}` : last?.collected ? `col-${game.tricksPlayed}` : null}>
         {W > 0 && (
           <>
             {SIDES.map((side) => <React.Fragment key={side}>{seatLabel(side)}</React.Fragment>)}
@@ -1003,7 +1030,8 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
             </Pressable>
           </PopIn>
         )}
-      </View>
+      </FxTable>
+      {celebrate && <Confetti />}
 
       <View style={styles.statusRow}>
         <Text style={styles.status}>{status}</Text>
@@ -1046,21 +1074,22 @@ function RangGame({ room, message, emit, onLeave, mode, reactions, voice }: Game
 
       <TableTools emit={emit} voice={voice} />
 
-      <ScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand}>
+      <GHScrollView horizontal style={styles.handScroll} contentContainerStyle={styles.hand} showsHorizontalScrollIndicator={false}>
         {sortedHand.map((card, i) => {
           const hiding = game.phase === 'choosing' && iAmBidder;
           return (
-            <HandCard
+            <SwipeCard
               key={card.id}
-              card={card}
+              image={imageFor(card)}
+              label={`${rankLabel(card.rank)} of ${card.suit}`}
               index={i}
               myTurn={myTurn || hiding}
               legal={hiding || game.legalCardIds.includes(card.id)}
-              onPress={() => emit(hiding ? 'chooseRang' : 'playCard', { cardId: card.id })}
+              onPlay={() => emit(hiding ? 'chooseRang' : 'playCard', { cardId: card.id })}
             />
           );
         })}
-      </ScrollView>
+      </GHScrollView>
     </View>
   );
 }
@@ -1154,10 +1183,10 @@ const styles = StyleSheet.create({
   revealText: { color: '#7a1016', fontWeight: '900', letterSpacing: 4 },
   restart: { color: '#ffd98a', fontWeight: '700' },
   restartArmed: { color: '#ff8a7a' },
-  formPanel: { flex: 0, marginVertical: 'auto', margin: 16 },
+  formPanel: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: '92%', marginVertical: 'auto' },
   red: { color: '#c0392b' },
   handScroll: { flexGrow: 0 },
-  hand: { paddingHorizontal: 8, paddingTop: 18, paddingBottom: 8, gap: 4 },
+  hand: { paddingHorizontal: 8, paddingTop: 30, paddingBottom: 8, gap: 4 },
   handCard: { borderRadius: 6, borderWidth: 2, borderColor: 'transparent' },
   legal: { borderColor: '#d4af37' },
   handImage: { width: 64, height: 92 },
@@ -1197,4 +1226,12 @@ const styles = StyleSheet.create({
   talkOn: { backgroundColor: '#c4161f', borderColor: '#ffd98a' },
   thullaBurst: { backgroundColor: '#c4161f', borderColor: '#ffd98a' },
   thullaWord: { color: '#fff', fontWeight: '900', fontSize: 26, letterSpacing: 2 },
+  lanListInner: { gap: 8 },
+  lanRoom: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1, borderColor: '#7a5a1c' },
+  lanPressed: { backgroundColor: '#7a1016', borderColor: '#ffd98a' },
+  lanAvatars: { flexDirection: 'row' },
+  lanOverlap: { marginLeft: -10 },
+  lanTitle: { color: '#f3e9dc', fontWeight: '800' },
+  lanJoin: { color: '#ffd98a', fontWeight: '900' },
+  lobbyRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
 });

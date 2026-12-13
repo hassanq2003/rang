@@ -5,7 +5,7 @@ import { useHistory, type GameRecord } from '../game/history';
 import { C, ThemedBackground, themed } from '../theme';
 
 const SUIT: Record<string, string> = { hearts: '♥', diamonds: '♦', clubs: '♣', spades: '♠' };
-const MODE: Record<string, string> = { online: '🌐 Online', local: '📶 Local', ai: '🤖 vs AI' };
+const MODE: Record<string, string> = { online: '🌐 Online', local: '📶 Same Wi-Fi', ai: '🤖 vs AI' };
 const OUTCOME = {
   win: { label: 'WIN', color: '#5fd16f' },
   loss: { label: 'LOSS', color: C.danger },

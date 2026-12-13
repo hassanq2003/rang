@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import type { PlayerView, Seat } from './rang';
+import { haptic, type HapticKind } from './haptics';
 
 const SOURCES = {
   play: require('../../assets/sounds/play.wav'),
@@ -30,8 +31,12 @@ function load() {
   return players;
 }
 
+const HAPTIC: Record<SoundName, HapticKind> = { play: 'play', collect: 'play', bank: 'big', turn: 'turn', rang: 'big', win: 'win', lose: 'lose', error: 'error' };
+
+/** Plays a sound effect, with a matching vibration on phones. */
 export function playSound(name: SoundName, delayMs = 0) {
   const run = () => {
+    haptic(HAPTIC[name]);
     const p = load()[name];
     if (!p) return;
     try {
