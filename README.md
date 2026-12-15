@@ -1,3 +1,9 @@
+## Group Members
+- **Hassan Qureshi** — `23i3029`
+- **Hamza Khan** — `23i3032`
+
+---
+
 <div align="center">
 
 <img src="assets/splash.png" alt="Rang" width="300" />
